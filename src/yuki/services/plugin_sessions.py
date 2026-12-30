@@ -79,6 +79,9 @@ class PluginAgentSessionService:
         self._max_history_messages = max_history_messages
         self._ephemeral_session_ids: set[str] = set()
 
+    def set_history_limit(self, limit: int) -> None:
+        self._max_history_messages = limit
+
     async def create(
         self,
         authority: PluginSessionAuthority,

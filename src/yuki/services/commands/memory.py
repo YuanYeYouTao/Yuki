@@ -16,7 +16,7 @@ from yuki.services.commands.results import PAGE, others_refused
 
 class MemoryCommands:
     def __init__(self, memory_admin: MemoryAdminService) -> None:
-        self._memory_admin = memory_admin
+        self.service = memory_admin
 
     async def memory(self, *, actor: AdminActor, argument: str, admin: bool = False) -> str:
         """The person's own ``/ai memory``; a refusal is ordinary reply text here."""
@@ -44,7 +44,7 @@ class MemoryCommands:
 
     async def _content(self, actor: AdminActor, fact_id: int) -> str:
         """The text before a change; in a group only its number is repeated."""
-        fact = await self._memory_admin.show_fact(actor, fact_id)
+        fact = await self.service.show_fact(actor, fact_id)
         return "" if fact is None or actor.space_id is not None else fact.content
 
     async def _run(  # noqa: C901, PLR0912
@@ -56,7 +56,7 @@ class MemoryCommands:
             layer, action, *parts = argument.split()
             target, options = scoped_target(parts, actor.person_id, admin)
             return await profile_command(
-                self._memory_admin, actor, layer, action, target, options, prefix
+                self.service, actor, layer, action, target, options, prefix
             )
         special = await self._memory_diagnostics(actor, argument, prefix)
         if special is not None:
@@ -73,15 +73,13 @@ class MemoryCommands:
             content = " ".join(rest).strip()
             if not content:
                 raise UsageProblem()
-            row = await self._memory_admin.add_memory(
-                actor, target, content, target_person_id=target
-            )
+            row = await self.service.add_memory(actor, target, content, target_person_id=target)
             return f"已添加人物记忆 {row.id}，已立即生效。撤回：{prefix}memory delete {row.id}"
         if operation == "update":
             if len(rest) < 2 or not rest[0].isdigit():
                 raise UsageProblem()
             old, new = await self._content(actor, int(rest[0])), " ".join(rest[1:])
-            updated = await self._memory_admin.update_memory(
+            updated = await self.service.update_memory(
                 actor,
                 target,
                 int(rest[0]),
@@ -98,7 +96,7 @@ class MemoryCommands:
         if operation == "delete":
             if len(rest) != 1 or not rest[0].isdigit():
                 raise UsageProblem()
-            deleted = await self._memory_admin.delete_memory(
+            deleted = await self.service.delete_memory(
                 actor,
                 target,
                 int(rest[0]),
@@ -110,7 +108,7 @@ class MemoryCommands:
         if operation == "evidence":
             if len(rest) != 1 or not rest[0].isdigit():
                 raise UsageProblem()
-            evidence_rows = await self._memory_admin.list_evidence(
+            evidence_rows = await self.service.list_evidence(
                 actor, target, int(rest[0]), target_person_id=target
             )
             if not evidence_rows:
@@ -140,7 +138,7 @@ class MemoryCommands:
             day = date.fromisoformat(parts[0]) if parts else None
         except ValueError:
             raise UsageProblem("日期写成 YYYY-MM-DD。") from None
-        rows = await self._memory_admin.written_page(
+        rows = await self.service.written_page(
             actor, None if everyone else target, day=day, before=before, limit=PAGE + 1
         )
         if not rows:
@@ -205,9 +203,9 @@ class MemoryCommands:
             return await self._memory_dream_command(actor, parts)
         if operation == "self-reflection":
             if parts == ["run"]:
-                return format_report(await self._memory_admin.self_reflection_run(actor))
+                return format_report(await self.service.self_reflection_run(actor))
             if len(parts) == 2 and parts[0] == "retry" and parts[1].isdigit():
-                resumed = await self._memory_admin.self_reflection_retry(actor, int(parts[1]))
+                resumed = await self.service.self_reflection_retry(actor, int(parts[1]))
                 return (
                     "原批次已恢复等待，保留预算和回执。实际领取时间待定。"
                     if resumed
@@ -217,7 +215,7 @@ class MemoryCommands:
                 page = int(parts[2]) if len(parts) > 2 else 1
                 if page < 1:
                     raise ValueError("页码必须大于零")
-                reflection_status = await self._memory_admin.self_reflection_status(
+                reflection_status = await self.service.self_reflection_status(
                     actor, parts[1] if len(parts) > 1 else None, page=page
                 )
                 return (
@@ -231,7 +229,7 @@ class MemoryCommands:
                 raise UsageProblem()
             fact_id = int(parts[0])
             if operation == "show":
-                fact = await self._memory_admin.show_fact(actor, fact_id)
+                fact = await self.service.show_fact(actor, fact_id)
                 if fact is None:
                     raise CommandRefused("not_found", "没有找到该事实。")
                 return (
@@ -240,11 +238,11 @@ class MemoryCommands:
                     f"来源：{fact.authority.value}；证据：{fact.evidence_count} 条"
                 )
             if operation == "explain":
-                explanation = await self._memory_admin.explain_fact(actor, fact_id)
+                explanation = await self.service.explain_fact(actor, fact_id)
                 if explanation is None:
                     raise CommandRefused("not_found", "没有找到该事实。")
                 return json.dumps(explanation, ensure_ascii=False, indent=2)
-            history = await self._memory_admin.fact_history(actor, fact_id)
+            history = await self.service.fact_history(actor, fact_id)
             if not history:
                 return "该事实暂无状态历史。"
             return "\n".join(
@@ -257,7 +255,7 @@ class MemoryCommands:
                 if len(parts) != 2 or parts[0].casefold() != "user":
                     raise UsageProblem()
                 target = PersonId.parse(parts[1]).text
-            rows = await self._memory_admin.list_conflicts(
+            rows = await self.service.list_conflicts(
                 actor,
                 target_user_id=target,
                 person_id=target or actor.person_id,
@@ -274,7 +272,7 @@ class MemoryCommands:
             if len(parts) < 2 or not parts[0].isdigit():
                 raise UsageProblem()
             old, new = await self._content(actor, int(parts[0])), " ".join(parts[1:])
-            row = await self._memory_admin.correct_fact(actor, int(parts[0]), new)
+            row = await self.service.correct_fact(actor, int(parts[0]), new)
             if row is None:
                 raise CommandRefused("not_found", "没有找到可修正的事实。")
             moved = f"：{old} → {new}" if old else ""
@@ -285,7 +283,7 @@ class MemoryCommands:
         if operation == "invalidate":
             if not 1 <= len(parts) <= 2 or not parts[0].isdigit():
                 raise UsageProblem()
-            changed = await self._memory_admin.invalidate_fact(
+            changed = await self.service.invalidate_fact(
                 actor,
                 int(parts[0]),
                 parts[1] if len(parts) == 2 else None,
@@ -296,21 +294,21 @@ class MemoryCommands:
         if operation == "restore":
             if len(parts) != 1 or not parts[0].isdigit():
                 raise UsageProblem()
-            row = await self._memory_admin.restore_fact(actor, int(parts[0]))
+            row = await self.service.restore_fact(actor, int(parts[0]))
             if row is None:
                 raise CommandRefused("not_found", "该事实不能恢复。")
             return f"事实已恢复，已立即生效。撤回：{prefix}memory invalidate {parts[0]}"
         if operation == "merge":
             if len(parts) != 2 or not all(item.isdigit() for item in parts):
                 raise UsageProblem()
-            row = await self._memory_admin.merge_facts(actor, int(parts[0]), int(parts[1]))
+            row = await self.service.merge_facts(actor, int(parts[0]), int(parts[1]))
             if row is None:
                 raise CommandRefused("not_found", "没有找到待合并事实。")
             return f"已合并到事实 #{row.id}。撤回：{prefix}memory restore {parts[0]}"
         if operation == "resolve":
             if len(parts) < 2 or not all(item.isdigit() for item in parts):
                 raise UsageProblem()
-            count = await self._memory_admin.resolve_conflicts(
+            count = await self.service.resolve_conflicts(
                 actor,
                 int(parts[0]),
                 tuple(int(item) for item in parts[1:]),
@@ -322,16 +320,16 @@ class MemoryCommands:
             if len(parts) != 1 or parts[0].casefold() not in {"status", "run"}:
                 raise UsageProblem()
             if parts[0].casefold() == "run":
-                count = await self._memory_admin.maintenance_run(actor)
+                count = await self.service.maintenance_run(actor)
                 return f"记忆生命周期维护完成，更新 {count} 条事实。"
-            running, health = await self._memory_admin.maintenance_status(actor)
+            running, health = await self.service.maintenance_status(actor)
             return (
                 f"维护 Worker：{'运行中' if running else '未运行'}；"
                 f"过期待处理 {health.expired_active_count}；"
             )
         if operation == "doctor":
-            health = await self._memory_admin.consistency_health(actor)
-            reflection = await self._memory_admin.self_reflection_health(actor)
+            health = await self.service.consistency_health(actor)
+            reflection = await self.service.self_reflection_health(actor)
             reflection_text = ""
             if reflection:
                 backlog = reflection["backlog"]
@@ -369,9 +367,9 @@ class MemoryCommands:
             if not query:
                 return "检索 query 不能为空。"
             result = (
-                await self._memory_admin.search_person(actor, target, query, person_id=target)
+                await self.service.search_person(actor, target, query, person_id=target)
                 if scope == "person"
-                else await self._memory_admin.search_group(actor, target, query, space_id=target)
+                else await self.service.search_group(actor, target, query, space_id=target)
             )
             if not result.hits:
                 return "没有检索到相关记忆。"
@@ -383,7 +381,7 @@ class MemoryCommands:
                 raise UsageProblem()
             action = parts[0].casefold()
             if action == "status":
-                embedding_health = await self._memory_admin.embedding_status(actor)
+                embedding_health = await self.service.embedding_status(actor)
                 profile = (
                     embedding_health.current_profile[:12]
                     if embedding_health.current_profile
@@ -401,22 +399,22 @@ class MemoryCommands:
                     f"旧 Profile {embedding_health.old_profile_count}。"
                 )
             if action == "doctor":
-                dimensions = await self._memory_admin.embedding_doctor(actor)
+                dimensions = await self.service.embedding_doctor(actor)
                 return f"Embedding Provider 检查通过：{dimensions} 维 dense vector。"
             if action == "retry":
-                count = await self._memory_admin.embedding_retry(actor)
+                count = await self.service.embedding_retry(actor)
                 return f"已重新激活 {count} 个失败任务。"
             if action == "rebuild":
-                count = await self._memory_admin.embedding_rebuild(actor)
+                count = await self.service.embedding_rebuild(actor)
                 return f"已为当前 Profile 重新排队 {count} 条 active facts。"
-            count = await self._memory_admin.embedding_purge_old(actor)
+            count = await self.service.embedding_purge_old(actor)
             return f"已清理 {count} 个非当前 Embedding Profile。"
         if len(parts) != 1 or parts[0].casefold() not in {"status", "rebuild"}:
             raise UsageProblem()
         index_health = (
-            await self._memory_admin.index_status(actor)
+            await self.service.index_status(actor)
             if parts[0].casefold() == "status"
-            else await self._memory_admin.rebuild_index(actor)
+            else await self.service.rebuild_index(actor)
         )
         prefix = "记忆索引已重建" if parts[0].casefold() == "rebuild" else "记忆索引状态"
         return (
@@ -428,7 +426,7 @@ class MemoryCommands:
     async def _memory_dream_command(self, actor: AdminActor, parts: list[str]) -> str:  # noqa: C901, PLR0912
         operation = parts.pop(0).casefold()
         if operation == "plan" and not parts:
-            run = await self._memory_admin.dream_plan(actor)
+            run = await self.service.dream_plan(actor)
             stats = run.statistics
             return (
                 f"Dream 计划 {run.public_id}：正式记忆 {stats.eligible_facts}，"
@@ -436,18 +434,19 @@ class MemoryCommands:
                 f"{stats.estimated_model_calls} 次；使用 start 启动。"
             )
         if operation == "list" and not parts:
-            rows = await self._memory_admin.dream_list(actor)
+            rows = await self.service.dream_list(actor)
             return (
                 "\n".join(
-                    f"{row.public_id} [{row.mode.value}/{row.status.value}] "
-                    f"clusters={row.statistics.candidate_clusters} calls={row.model_calls}"
+                    f"{row.public_id} [{row.mode.value}/{row.status.value}] clusters="
+                    f"{row.statistics.candidate_clusters + row.statistics.distill_clusters}"
+                    f" calls={row.model_calls}"
                     for row in rows
                 )
                 or "暂无 Dream 任务。"
             )
         if operation == "show" and len(parts) in {1, 2}:
             page = int(parts[1]) if len(parts) == 2 else 1
-            page_result = await self._memory_admin.dream_show(actor, parts[0], page=page)
+            page_result = await self.service.dream_show(actor, parts[0], page=page)
             lines = [
                 f"cluster={row.id} [{row.status.value}] kind={row.kind} "
                 f"facts={','.join(map(str, row.fact_ids))} calls={row.model_calls} "
@@ -463,7 +462,7 @@ class MemoryCommands:
             return "\n".join(lines) or "该页没有 Dream 簇。"
         if operation == "preview" and len(parts) == 2:
             public_id, raw_cluster_id = parts
-            preview = await self._memory_admin.dream_preview(
+            preview = await self.service.dream_preview(
                 actor,
                 public_id,
                 cluster_id=int(raw_cluster_id),
@@ -494,7 +493,7 @@ class MemoryCommands:
                 raise UsageProblem()
             public_id = parts[0]
             if operation == "status":
-                row = await self._memory_admin.dream_status(actor, public_id)
+                row = await self.service.dream_status(actor, public_id)
                 return (
                     json.dumps(row.model_dump(mode="json"), ensure_ascii=False, indent=2)
                     if row is not None
@@ -503,19 +502,19 @@ class MemoryCommands:
             if operation == "cancel":
                 return (
                     "Dream 任务已取消。"
-                    if await self._memory_admin.dream_cancel(actor, public_id)
+                    if await self.service.dream_cancel(actor, public_id)
                     else "Dream 任务不存在或当前不能取消。"
                 )
-            method = getattr(self._memory_admin, f"dream_{operation}")
+            method = getattr(self.service, f"dream_{operation}")
             row = await method(actor, public_id)
             return f"Dream 任务 {row.public_id} 已进入 {row.status.value}。"
         if operation == "rollback" and len(parts) == 2:
             kind, public_id = parts
             if kind == "operation":
-                changed = await self._memory_admin.dream_rollback_operation(actor, public_id)
+                changed = await self.service.dream_rollback_operation(actor, public_id)
                 return "Dream operation 已回滚。" if changed else "没有可回滚的 operation。"
             if kind == "run":
-                count = await self._memory_admin.dream_rollback_run(actor, public_id)
+                count = await self.service.dream_rollback_run(actor, public_id)
                 return f"Dream run 已回滚 {count} 个 operation。"
         raise UsageProblem()
 

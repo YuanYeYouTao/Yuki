@@ -32,7 +32,7 @@ keywords: 独立识图连接, 独立看图服务, 停用识图, model connection
 
 ## 怎么配置独立识图连接
 
-超级管理员用 `/ai admin model connection` 看已保存的独立连接。从已有 API 配置创建时沿用它的地址和密钥。修改后要重启。主模型能否直接看图仍由主模型决定。
+超级管理员用 `/ai admin model connection` 看已保存的独立连接。从已有 API 配置创建时沿用它的地址和密钥。更换独立连接或它的密钥后，从下一次独立识图开始生效。主模型能否直接看图仍由主模型决定。
 
 需要更换独立识图时，明确告诉她要改哪条连接，确认服务提供兼容的 Chat Completions 接口。只添加供应商会保留已有设置。
 
@@ -42,6 +42,9 @@ keywords: 独立识图连接, 独立看图服务, 停用识图, model connection
 - `/ai admin model connection edit vision model <模型ID>` 更换识图型号。
 - `/ai admin model connection disable vision` 停用独立识图，改成 enable 重新启用。`/ai admin model connection delete vision` 移除这条连接，保留密钥，恢复原来的视觉设置。
 - 独立连接存在时，以它的开关和型号为准。思考开关和预算用 `vision.thinking_enabled`、`vision.thinking_budget` 调整。
+- 没有独立连接时，超级管理员可以直接让她调整 `vision.enabled` 和 `vision.model`，从下一次识图生效。修改 `vision.base_url` 需要重启。
+- 调整图片下载上限、最长边、像素、预处理字节数和识图队列都无需重启。降低并发时，正在处理的图片可以继续完成。
+- 可以告诉她“每张动图最多取 10 帧”。每张动图按 `vision.gif_max_frames` 抽帧，整轮合计仍受 `vision.max_frames_per_turn` 限制。
 
 ## 相关
 

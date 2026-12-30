@@ -258,7 +258,7 @@ class ConversationMediaService:
         preprocessor: ImagePreprocessor,
         *,
         gateway_registry: GatewayConnectionRegistry | None = None,
-        max_prepared_bytes: int = 6_291_456,
+        max_prepared_bytes: int | Callable[[], int] = 6_291_456,
         videos: VideoWatcher | None = None,
     ) -> None:
         self.videos = videos
@@ -1050,7 +1050,7 @@ class ConversationMediaService:
                 self.preparer.prepare_image,
                 data,
                 source="history",
-                max_frames=runtime.max_frames_per_turn if runtime else None,
+                runtime=runtime,
             )
         images = tuple(
             replace(

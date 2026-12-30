@@ -94,6 +94,12 @@ class MemoryRetriever:
         self._embedding_metrics = metrics
         self._query_embedding_cache = query_cache
 
+    def disable_semantic(self) -> None:
+        self._semantic_index = None
+        self._embedding_provider = None
+        self._embedding_profile = None
+        self._embedding_queries = None
+
     async def _embed_query(
         self,
         query_text: str,
@@ -166,11 +172,13 @@ class MemoryRetriever:
         semantic_approximate = False
         semantic_status = "disabled"
         semantic_degraded = False
+        # A projection may change while HTTP is in flight. Keep this query's index and profile.
+        index, profile = self._semantic_index, self._embedding_profile
         if query.semantic_enabled:
             if (
-                self._semantic_index is None
+                index is None
                 or self._embedding_provider is None
-                or self._embedding_profile is None
+                or profile is None
                 or self._embedding_queries is None
             ):
                 semantic_status = "not_configured"
@@ -179,10 +187,8 @@ class MemoryRetriever:
                     query_text = self._embedding_queries.build(query)
                     if query_text:
                         provider = self._embedding_provider
-                        profile = self._embedding_profile
-
                         embedded, _ = await self._embed_query(query_text, provider, profile)
-                        semantic_result = await self._semantic_index.search_authorized(
+                        semantic_result = await index.search_authorized(
                             scope=scope,
                             query_vector=embedded.vectors[0],
                             profile=profile.profile,
@@ -280,11 +286,7 @@ class MemoryRetriever:
             partial_failure=semantic_degraded
             or semantic_unavailable
             or not semantic_coverage_complete,
-            embedding_profile=(
-                self._embedding_profile.profile.fingerprint
-                if semantic and self._embedding_profile is not None
-                else None
-            ),
+            embedding_profile=profile.profile.fingerprint if semantic and profile else None,
             exhaustive=not candidate_truncated
             and not semantic_degraded
             and not semantic_unavailable
@@ -403,18 +405,18 @@ class MemoryRetriever:
             and query.mode is MemoryRetrievalMode.RELEVANT
             and query.semantic_enabled
         )
+        index, profile = self._semantic_index, self._embedding_profile
         if semantic_requested and not query.normalized_text:
             semantic_status = "empty_query"
         elif semantic_requested and (
-            self._semantic_index is None
+            index is None
             or self._embedding_provider is None
-            or self._embedding_profile is None
+            or profile is None
             or self._embedding_queries is None
         ):
             semantic_status = "not_configured"
         elif semantic_requested:
             provider = self._embedding_provider
-            profile = self._embedding_profile
             queries = self._embedding_queries
             assert provider is not None
             assert profile is not None
@@ -472,15 +474,14 @@ class MemoryRetriever:
             candidate_truncated = candidate_truncated or lexical_truncated
             semantic_candidates: tuple[MemorySemanticCandidate, ...] = ()
             if query_vector is not None:
-                assert self._semantic_index is not None
-                assert self._embedding_profile is not None
+                assert index is not None and profile is not None
                 semantic_started = time.perf_counter()
                 try:
-                    semantic_result = await self._semantic_index.search(
+                    semantic_result = await index.search(
                         target=target,
                         query_vector=query_vector,
-                        profile=self._embedding_profile.profile,
-                        profile_id=self._embedding_profile.id,
+                        profile=profile.profile,
+                        profile_id=profile.id,
                         candidate_limit=query.semantic_candidate_limit + 1,
                         kinds=query.kinds,
                         temporal=query.intent.temporal if query.intent is not None else None,
@@ -592,11 +593,9 @@ class MemoryRetriever:
             partial_failure=semantic_degraded
             or semantic_unavailable
             or not semantic_coverage_complete,
-            embedding_profile=(
-                self._embedding_profile.profile.fingerprint
-                if query_vector is not None and self._embedding_profile is not None
-                else None
-            ),
+            embedding_profile=profile.profile.fingerprint
+            if query_vector is not None and profile
+            else None,
             exhaustive=not candidate_truncated
             and not output_truncated
             and not semantic_degraded

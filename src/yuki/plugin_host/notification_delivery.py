@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -330,7 +331,7 @@ class PluginNotificationOutboxWorker:
         transport: NotificationTransport,
         effect_gate: ConversationEffectGate,
         workspace_store: WorkspaceStore,
-        effect_gate_timeout_seconds: float = 5.0,
+        effect_gate_timeout_seconds: float | Callable[[], float] = 5.0,
     ) -> None:
         self._repository = repository
         self._artifacts = artifacts
@@ -458,9 +459,10 @@ class PluginNotificationOutboxWorker:
             return
         try:
             scope_key = await self._repository.require_agent_reply_ready(item)
+            timeout = self._effect_gate_timeout_seconds
             async with self._effect_gate.hold(
                 scope_key,
-                timeout_seconds=self._effect_gate_timeout_seconds,
+                timeout_seconds=timeout() if callable(timeout) else timeout,
             ):
                 await self._repository.require_agent_reply_ready(item)
                 await self._deliver_ready(item, person_id=person_id, space_id=space_id)

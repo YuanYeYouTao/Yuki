@@ -41,6 +41,8 @@ class MemoryEmbeddingHealthService:
                 orphan_embedding_count=0,
                 old_profile_count=0,
             )
+        # A text-limit change can reuse the HTTP client with a new profile during the read.
+        fingerprint = self._provider.profile.fingerprint if self._provider is not None else None
         values = await self._repository.local_health(
             current_profile_id=self._profile_id,
             documents=self._documents,
@@ -50,9 +52,7 @@ class MemoryEmbeddingHealthService:
         return MemoryEmbeddingHealth(
             enabled=self._enabled,
             provider_configured=self._provider is not None,
-            current_profile=(
-                self._provider.profile.fingerprint if self._provider is not None else None
-            ),
+            current_profile=fingerprint,
             coverage_ratio=(ready / active if active else 1.0),
             **values,
         )

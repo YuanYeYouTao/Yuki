@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -14,6 +15,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from yuki.execution_trace.recorder import trace_span
+from yuki.runtime.capacity import Capacity
+from yuki.settings_domains import WebSettings
 from yuki.web.base import WebSearchError, normalize_public_url
 from yuki.web.models import WebSearchSource
 
@@ -30,9 +33,12 @@ class ExternalWebProvider:
         max_retries: int = 1,
         global_concurrency: int = 4,
         client: httpx.AsyncClient | None = None,
+        runtime: Callable[[], WebSettings] | None = None,
+        capacity: Capacity | None = None,
     ) -> None:
         self._max_retries = max_retries
-        self._semaphore = asyncio.Semaphore(global_concurrency)
+        self._runtime = runtime
+        self._semaphore = capacity or Capacity(global_concurrency)
         self._authorization_header = f"Bearer {api_key}" if api_key else None
         self._client = client or httpx.AsyncClient(
             base_url=self.base_url,
@@ -43,7 +49,11 @@ class ExternalWebProvider:
     async def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
         if self._authorization_header is None:
             raise WebSearchError("search_unavailable", f"{self.name} 缺少密钥，未发出请求")
-        for attempt in range(self._max_retries + 1):
+        # Physical retries belong to the initial operation, even during a settings edit.
+        current = self._runtime() if self._runtime else None
+        retries = current.web_max_retries if current else self._max_retries
+        timeout = current.web_timeout_seconds if current else self._client.timeout
+        for attempt in range(retries + 1):
             try:
                 started = time.perf_counter()
                 async with trace_span(
@@ -54,6 +64,7 @@ class ExternalWebProvider:
                         response = await self._client.post(
                             path,
                             json=payload,
+                            timeout=timeout,
                             headers={"Authorization": self._authorization_header},
                         )
                         span.result = {
@@ -67,7 +78,7 @@ class ExternalWebProvider:
                 # write, lost response or upstream server error may already be billable.
                 if (
                     isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-                    and attempt < self._max_retries
+                    and attempt < retries
                 ):
                     await asyncio.sleep(0.25 * (2**attempt))
                     continue
@@ -78,7 +89,7 @@ class ExternalWebProvider:
             if response.status_code in {401, 403}:
                 raise WebSearchError("authentication_failed", "联网服务鉴权失败")
             if response.status_code == 429 or 500 <= response.status_code <= 599:
-                if response.status_code == 429 and attempt < self._max_retries:
+                if response.status_code == 429 and attempt < retries:
                     await asyncio.sleep(_retry_delay(response, attempt))
                     continue
                 code = "rate_limited" if response.status_code == 429 else "provider_unavailable"

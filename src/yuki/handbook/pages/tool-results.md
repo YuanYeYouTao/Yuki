@@ -25,5 +25,6 @@ keywords: 结果太长, 截断, 没看完, 只看了一部分, 继续看, 输出
 
 ## 相关
 
+- 超级管理员可以在线调整 `diagnostics.processed_event_cleanup_seconds`，改变检查和清理过期资料的间隔。它也影响插件状态、媒体分析和诊断记录的清理频率。每种资料保留多久仍按各自的设置。
 - 工具：`read_result`。
 - 设置：`/ai admin config list agent` 的 `agent.tool_result_max_characters`，`/ai admin config list tooling` 的 `tooling.result_artifact_retention_seconds` 和 `tooling.max_parallel_calls`。

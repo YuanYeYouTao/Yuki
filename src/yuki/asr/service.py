@@ -12,6 +12,7 @@ from yuki.domain.audio import AudioTranscript, serialize_transcripts, transcript
 from yuki.domain.messages import AttachmentKind, InboundMessage
 from yuki.gateway.media import PlatformMediaGateway
 from yuki.media.resolver import MediaResolutionError, MediaResolver, read_local_media
+from yuki.runtime.capacity import Capacity
 from yuki.settings_domains import ASRSettings
 from yuki.vision.models import MediaReference
 
@@ -62,9 +63,17 @@ class ASRService:
     ) -> None:
         self._settings = settings
         self._provider = provider
-        self._resolver = resolver
-        self._slots = asyncio.Semaphore(settings.asr_global_concurrency)
+        self._downloads = self._resolver = resolver
+        self._slots = Capacity(settings.asr_global_concurrency)
         self._pending = 0
+
+    def activate(self, settings: ASRSettings, provider: ASRProvider | None) -> None:
+        self._settings = settings
+        self._provider = provider
+        self._resolver = self._downloads.with_limits(
+            settings.asr_max_download_bytes, min(20, settings.asr_timeout_seconds)
+        )
+        self._slots.resize(settings.asr_global_concurrency)
 
     @staticmethod
     def has_audio(message: InboundMessage) -> bool:
@@ -90,32 +99,38 @@ class ASRService:
         """``quoted`` is the replied original event's stored transcript; its voice is reused."""
         if not self.has_audio(message):
             return AudioInput()
-        if not self._settings.asr_enabled:
+        # The admitted audio format must agree with the request even if it waited in queue.
+        settings, provider, resolver = self._settings, self._provider, self._resolver
+        if not settings.asr_enabled:
             return AudioInput(error="disabled")
-        if self._provider is None:
+        if provider is None:
             return AudioInput(error="not_configured")
-        if self._pending >= self._settings.asr_queue_max_pending:
+        if self._pending >= settings.asr_queue_max_pending:
             return AudioInput(error="busy")
         self._pending += 1
         parts: list[AudioTranscript] = []
         try:
             # The deadline includes queueing, download, conversion and provider calls.
-            async with asyncio.timeout(self._settings.asr_timeout_seconds):
+            async with asyncio.timeout(settings.asr_timeout_seconds):
                 async with self._slots:
-                    return await self._prepare(message, gateway, parts, quoted)
+                    return await self._prepare(
+                        message, gateway, parts, quoted, settings, provider, resolver
+                    )
         except TimeoutError:
             return AudioInput(transcript=serialize_transcripts(tuple(parts)), error="timeout")
         finally:
             self._pending -= 1
 
+    @staticmethod
     async def _prepare(
-        self,
         message: InboundMessage,
         gateway: PlatformMediaGateway | None,
         parts: list[AudioTranscript],
         quoted: tuple[AudioTranscript, ...],
+        settings: ASRSettings,
+        provider: ASRProvider,
+        resolver: MediaResolver,
     ) -> AudioInput:
-        assert self._provider is not None
         attachments = [
             a
             for a in (*message.attachments, *message.reply_attachments)
@@ -137,21 +152,19 @@ class ASRService:
             try:
                 if (
                     attachment.file_size is not None
-                    and attachment.file_size > self._settings.asr_max_download_bytes
+                    and attachment.file_size > settings.asr_max_download_bytes
                 ):
                     raise ASRError("audio_limit")
                 if attachment.prepared_media is not None:
-                    media = await attachment.prepared_media.resolve(
-                        self._settings.asr_max_download_bytes
-                    )
+                    media = await attachment.prepared_media.resolve(settings.asr_max_download_bytes)
                 elif attachment.local_source is not None:
                     media = await asyncio.to_thread(
                         read_local_media,
                         attachment.local_source,
-                        self._settings.asr_max_download_bytes,
+                        settings.asr_max_download_bytes,
                     )
                 else:
-                    media = await self._resolver.resolve_audio(
+                    media = await resolver.resolve_audio(
                         MediaReference(
                             file=attachment.file,
                             url=attachment.url,
@@ -162,10 +175,10 @@ class ASRService:
                     )
                 audio = await prepare_audio(
                     media.content,
-                    max_duration_seconds=self._settings.asr_max_duration_seconds,
-                    container=self._provider.container,
+                    max_duration_seconds=settings.asr_max_duration_seconds,
+                    container=provider.container,
                 )
-                text = await self._provider.transcribe(audio)
+                text = await provider.transcribe(audio)
                 if not text.strip():
                     raise ASRError("no_speech")
                 # This is user/media data. It never re-enters deterministic command parsing.
@@ -189,4 +202,4 @@ class ASRService:
             if self._provider is not None:
                 await self._provider.close()
         finally:
-            await self._resolver.close()
+            await self._downloads.close()

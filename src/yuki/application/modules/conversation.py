@@ -115,6 +115,13 @@ class ConversationModule:
             per_user=settings.per_user_requests_per_minute,
             per_group=settings.per_group_requests_per_minute,
         )
+        settings.on_change(
+            ("per_user_requests_per_minute", "per_group_requests_per_minute"),
+            lambda: rate_limiter.set_limits(
+                per_user=settings.per_user_requests_per_minute,
+                per_group=settings.per_group_requests_per_minute,
+            ),
+        )
         memory_mutations = MemoryMutationService(
             settings=settings,
             facts=persistence.memories,
@@ -162,7 +169,6 @@ class ConversationModule:
         memory_maintenance_worker = MemoryMaintenanceWorker(
             settings=settings,
             facts=persistence.memories,
-            runtime_config=self._runtime_config,
             metrics=persistence.memory_metrics,
         )
         self_reflection_repository = SelfReflectionRepository(persistence.database)

@@ -37,5 +37,12 @@ keywords: 聊天, 私聊, 群聊, 怎么叫你, 艾特, @, 不回我, 没反应,
 
 ## 相关设置
 
-- 每人每分钟的条数：`/ai admin config get rate_limit.per_user_per_minute`。每群的是 `rate_limit.per_group_per_minute`。都要重启才生效，同类的见 `/ai admin config list rate_limit`。
+超级管理员可以直接请 Yuki 调整这些设置，无需重启。
+
+- `/ai admin config list rate_limit` 查看限流设置。个人上限用 `rate_limit.per_user_per_minute`，每群用 `rate_limit.per_group_per_minute`。改动后仍按最近一分钟的实际请求数计算。
+- `conversation.max_input_characters` 设置单条聊天正文的字符上限。新消息按新值判断。
+- `conversation.observe_enabled_groups` 控制是否记录已启用群里没有触发回复的普通消息。关闭后仍处理直接请求，原有聊天记录保留。
+- `conversation.onebot_reconnect_catchup_max_age_seconds` 控制 QQ 重连后最多向前补收多少秒内的漏接消息。设为 0 关闭补收。
+- `conversation.effect_gate_timeout_seconds` 设置同一会话的操作相互等待的最长秒数。新命令、发送和切换会话时使用。
+- `conversation.ai_prefix` 设置额外的聊天触发前缀。`conversation.bot_aliases` 设置用英文逗号隔开的别名，不改角色名。
 - 名字和别名见[名字和性格](character.md)。

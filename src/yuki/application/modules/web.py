@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from yuki.application.lifecycle import LifecycleRegistry
+from yuki.config import Settings
 from yuki.llm.base import LLMProvider
 from yuki.model_runtime.connections import CONNECTION_KEYS, SEARCH_TARGETS
 from yuki.model_runtime.models import (
@@ -20,6 +21,7 @@ from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.search_routes import SEARCH_TASKS, local_backend, read_backend, sdk_backend
+from yuki.runtime.capacity import Capacity
 from yuki.settings_domains import WebSettings
 from yuki.web.base import WebPageExtractor, WebSearchError, WebSearchProvider
 from yuki.web.bridge_state import BridgeState
@@ -206,24 +208,21 @@ class WebBundle:
 class WebModule:
     def __init__(
         self,
-        settings: WebSettings,
+        settings: WebSettings | Settings,
         *,
         lifecycle: LifecycleRegistry,
         catalog: ModelProfileCatalog | None = None,
         clients: ModelClientPool | None = None,
         invocations: ModelInvocationRepository | None = None,
     ) -> None:
-        self._credentials = {
-            "tavily": settings.tavily_api_key,
-            "deepseek": settings.deepseek_search_api_key,
+        self._runtime = settings if isinstance(settings, Settings) else None
+        if isinstance(settings, Settings):
+            settings = settings.web
+        self._capacity = {
+            backend: Capacity(settings.web_global_concurrency)
+            for backend in SEARCH_TARGETS.values()
         }
         if catalog is not None and catalog.search is not None:
-            self._credentials = {
-                provider: clients.api_key_for_alias(alias)
-                if clients and (alias := getattr(catalog.search, CONNECTION_KEYS[name][1]))
-                else ""
-                for name, provider in SEARCH_TARGETS.items()
-            }
             settings = settings.model_copy(
                 update={
                     "web_mode": catalog.search.mode
@@ -237,6 +236,16 @@ class WebModule:
         self._clients = clients
         self._invocations = invocations
         self._provider: HotWebSearchProvider | None = None
+
+    def _current(self) -> WebSettings:
+        return self._runtime.web if self._runtime else self._settings
+
+    def _timeout(self) -> float:
+        return self._current().web_timeout_seconds
+
+    def _resize(self) -> None:
+        for capacity in self._capacity.values():
+            capacity.resize(self._current().web_global_concurrency)
 
     async def check_restart(
         self, settings: WebSettings, catalog: ModelProfileCatalog, clients: ModelClientPool
@@ -265,9 +274,21 @@ class WebModule:
         providers: dict[tuple[str, str], WebSearchProvider] = {}
         selected: dict[str, _WebRoute] = {}
 
+        # Capture keys for this generation, including routes first visited by a pinned turn.
+        credentials = {
+            "tavily": settings.tavily_api_key,
+            "deepseek": settings.deepseek_search_api_key,
+        }
+        if catalog is not None and catalog.search is not None:
+            credentials = {
+                provider: clients.api_key_for_alias(alias)
+                if clients and (alias := getattr(catalog.search, CONNECTION_KEYS[name][1]))
+                else ""
+                for name, provider in SEARCH_TARGETS.items()
+            }
         external: dict[str, Callable[[], WebSearchProvider]] = {
-            "tavily": self._tavily,
-            "deepseek": self._deepseek,
+            "tavily": lambda: self._tavily(credentials["tavily"]),
+            "deepseek": lambda: self._deepseek(credentials["deepseek"]),
         }
 
         def resolve(target: str, owner: ModelProfile | None = None) -> WebSearchProvider:
@@ -286,7 +307,7 @@ class WebModule:
 
         direct = DirectPageExtractor(
             state=BridgeState(settings.web_search_bridge_state_path),
-            timeout_seconds=settings.web_timeout_seconds,
+            timeout_seconds=self._timeout,
             doh_url=settings.web_doh_url,
         )
 
@@ -340,26 +361,30 @@ class WebModule:
             state=BridgeState(settings.web_search_bridge_state_path),
             extractor=DirectPageExtractor(
                 state=BridgeState(settings.web_search_bridge_state_path),
-                timeout_seconds=settings.web_timeout_seconds,
+                timeout_seconds=self._timeout,
                 doh_url=settings.web_doh_url,
             ),
             invocations=self._invocations,
         )
 
-    def _tavily(self) -> TavilyWebSearchProvider:
+    def _tavily(self, api_key: str) -> TavilyWebSearchProvider:
         settings = self._settings
         return TavilyWebSearchProvider(
-            api_key=self._credentials["tavily"],
+            api_key=api_key,
+            runtime=self._current,
+            capacity=self._capacity["tavily"],
             search_depth=settings.web_search_depth,
             timeout_seconds=settings.web_timeout_seconds,
             max_retries=settings.web_max_retries,
             global_concurrency=settings.web_global_concurrency,
         )
 
-    def _deepseek(self) -> DeepSeekWebSearchProvider:
+    def _deepseek(self, api_key: str) -> DeepSeekWebSearchProvider:
         settings = self._settings
         return DeepSeekWebSearchProvider(
-            api_key=self._credentials["deepseek"],
+            api_key=api_key,
+            runtime=self._current,
+            capacity=self._capacity["deepseek"],
             timeout_seconds=settings.web_timeout_seconds,
             max_retries=settings.web_max_retries,
             global_concurrency=settings.web_global_concurrency,
@@ -379,5 +404,7 @@ class WebModule:
         if provider is None:
             return WebBundle(None)
         self._provider = HotWebSearchProvider(provider)
+        if self._runtime is not None:
+            self._runtime.on_change(("web_global_concurrency",), self._resize)
         self._lifecycle.register("web", close=self._provider.close)
         return WebBundle(self._provider)

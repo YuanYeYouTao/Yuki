@@ -32,7 +32,6 @@ from yuki.admin.models import (
     EffectiveConfigValue,
     LLMRuntimeConfig,
     MemoryRetrievalRuntimeConfig,
-    PluginRuntimeConfig,
     ReplyRuntimeConfig,
     RuntimeConfigSnapshot,
     ToolingRuntimeConfig,
@@ -51,6 +50,7 @@ from yuki.identity.person_identity import (
     person_root_id,
     same_person_id,
 )
+from yuki.persistence.commit_hints import after_commit
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.models import AdminOperationEventModel, RuntimeConfigOverrideModel
 from yuki.persistence.unit_of_work import optional_session
@@ -189,6 +189,7 @@ class RuntimeConfigRepository:
         self,
         scope: MemoryConfigScope,
         *,
+        keys: tuple[str, ...] | None = None,
         session: AsyncSession | None = None,
     ) -> tuple[tuple[RuntimeConfigOverrideRecord, ...], str | None, str | None]:
         """Read existing canonical owners, including disabled historical owners.
@@ -232,7 +233,14 @@ class RuntimeConfigRepository:
             rows = (
                 await session.scalars(
                     select(RuntimeConfigOverrideModel)
-                    .where(or_(*conditions))
+                    .where(
+                        or_(*conditions),
+                        *(
+                            [RuntimeConfigOverrideModel.config_key.in_(keys)]
+                            if keys is not None
+                            else []
+                        ),
+                    )
                     .order_by(RuntimeConfigOverrideModel.id)
                 )
             ).all()
@@ -599,9 +607,19 @@ class RuntimeConfigService:
     ) -> None:
         self._settings = settings
         # The environment alone: every startup applies the stored restart overrides to it.
-        self._environment = settings
+        self._environment = settings.model_copy()
+        self._startup_live: dict[str, ConfigValue] = {}
+        self.activation_checks: dict[str, Callable[[Settings], None]] = {}
         self._database = database
         self.registry = registry or ConfigRegistry()
+        # Process-wide settings are already published. A turn reads only scoped and
+        # per-operation values, irrespective of how many global overrides are stored.
+        self._turn_keys = tuple(
+            item.key
+            for item in self.registry.list()
+            if not item.live_settings
+            and item.apply_mode in (ConfigApplyMode.HOT, ConfigApplyMode.FUTURE_ONLY)
+        )
         self._repository = repository or RuntimeConfigRepository(database)
         self._audit = audit or AdminAuditService(database)
         self._active_restart: dict[
@@ -611,31 +629,41 @@ class RuntimeConfigService:
     def activate_settings(self, settings: Settings) -> None:
         """Use the same startup settings projection as the constructed services."""
         self._settings = settings
+        settings.apply_runtime(settings, frozenset(self._field_updates(self._startup_live)))
 
     async def initialize(self) -> None:
-        """Activate persisted restart-required overrides for this process."""
+        """Load persisted settings before constructing process-wide services."""
 
-        records = await self._repository.list_all()
+        records = [
+            row for row in await self._repository.list_all() if self._valid_stored_record(row)
+        ]
+        self._startup_live = {
+            row.config_key: row.value
+            for row in records
+            if self.registry.get(row.config_key).live_settings
+        }
         self._active_restart = {
             (row.config_key, row.scope_type, row.scope_id): row
             for row in records
-            if row.apply_mode is ConfigApplyMode.RESTART_REQUIRED and self._valid_stored_record(row)
+            if self.registry.get(row.config_key).apply_mode is ConfigApplyMode.RESTART_REQUIRED
         }
 
     async def startup_settings_updates(self) -> dict[str, object]:
-        """Map activated global restart overrides back to long-lived Settings fields."""
+        """Project global overrides onto their declared Settings fields."""
 
         return self._field_updates(self._activated())
 
     def startup_settings(self) -> Settings:
-        """Apply the activated restart overrides to the environment, naming any that break it."""
+        """Build startup settings and identify incompatible overrides without revealing values."""
 
         overrides = self._activated()
         try:
-            return Settings(
+            settings = Settings(
                 _env_file=None,
                 **{**self._environment.model_dump(), **self._field_updates(overrides)},
             )
+            self.activate_settings(settings)
+            return settings
         except ValidationError as exc:
             reasons = _validation_reasons(exc)
         culprits = [
@@ -647,7 +675,9 @@ class RuntimeConfigService:
         )
 
     def _activated(self) -> dict[str, ConfigValue]:
-        return {row.config_key: row.value for row in self._active_restart.values()}
+        return self._startup_live | {
+            row.config_key: row.value for row in self._active_restart.values()
+        }
 
     def _field_updates(self, overrides: Mapping[str, ConfigValue]) -> dict[str, object]:
         return {
@@ -665,7 +695,7 @@ class RuntimeConfigService:
             return _validation_reasons(exc)
         return None
 
-    async def _check_next_startup(
+    async def _prepare_settings(
         self,
         spec: ConfigSpec,
         value: ConfigValue = None,
@@ -673,27 +703,43 @@ class RuntimeConfigService:
         remove: bool = False,
         session: AsyncSession,
     ) -> None:
-        """Refuse a restart override change that the next startup would reject.
-
-        Reads the stored restart overrides in the caller's writer (one indexed query) and
-        validates them in memory, with this change applied, on top of the environment.
-        """
-
-        if spec.apply_mode is not ConfigApplyMode.RESTART_REQUIRED:
+        """Validate both the running services and the next startup, including pending edits."""
+        if not spec.live_settings and spec.apply_mode is not ConfigApplyMode.RESTART_REQUIRED:
             return
-        restart_keys = tuple(
+        keys = tuple(
             item.key
             for item in self.registry.list()
-            if item.apply_mode is ConfigApplyMode.RESTART_REQUIRED
+            if item.live_settings or item.apply_mode is ConfigApplyMode.RESTART_REQUIRED
         )
-        rows = await self._repository.list_all(keys=restart_keys, session=session)
+        rows = await self._repository.list_all(keys=keys, session=session)
         overrides = {row.config_key: row.value for row in rows if self._valid_stored_record(row)}
-        overrides.pop(spec.key, None)
-        if not remove:
+        if remove:
+            overrides.pop(spec.key, None)
+        else:
             overrides[spec.key] = value
         rejection = self._startup_rejection(overrides)
         if rejection is not None:
             raise ValueError(f"下次启动的配置无效：{rejection}")
+        if not spec.live_settings:
+            return
+        live = self._field_updates(
+            {key: value for key, value in overrides.items() if self.registry.get(key).live_settings}
+        )
+        # A pending connection change must not validate a setting against the wrong address.
+        updates = {
+            name: getattr(self._environment, name)
+            for name in self._settings.runtime_fields - live.keys()
+        }
+        try:
+            validated = self._settings.check_updates({**updates, **live})
+            # Check the selected service without opening a client inside the writer.
+            if check := self.activation_checks.get(spec.key):
+                check(validated)
+        except ValidationError as exc:
+            raise ValueError(f"当前进程的配置无效：{_validation_reasons(exc)}") from exc
+        after_commit(
+            session, self, lambda: self._settings.apply_runtime(validated, frozenset(live))
+        )
 
     async def get_effective(
         self,
@@ -870,7 +916,7 @@ class RuntimeConfigService:
                         error_category="version_conflict",
                         detail="expected_version does not match the current override",
                     )
-                await self._check_next_startup(spec, converted, session=session)
+                await self._prepare_settings(spec, converted, session=session)
             except ValueError as exc:
                 category = self._error_category(exc)
                 return ConfigChangeResult(
@@ -996,7 +1042,7 @@ class RuntimeConfigService:
                     detail="expected_version does not match the current override",
                 )
             try:
-                await self._check_next_startup(spec, remove=True, session=session)
+                await self._prepare_settings(spec, remove=True, session=session)
             except ValueError as exc:
                 return ConfigChangeResult(
                     False,
@@ -1292,7 +1338,7 @@ class RuntimeConfigService:
                 restore_value = _state_value(before_state, "value")
                 try:
                     converted = self.registry.convert(spec, restore_value)
-                    await self._check_next_startup(spec, converted, session=session)
+                    await self._prepare_settings(spec, converted, session=session)
                 except ValueError as exc:
                     return ConfigChangeResult(
                         False,
@@ -1365,7 +1411,7 @@ class RuntimeConfigService:
                     detail="当前覆盖已经不存在",
                 )
             try:
-                await self._check_next_startup(spec, remove=True, session=session)
+                await self._prepare_settings(spec, remove=True, session=session)
             except ValueError as exc:
                 return ConfigChangeResult(
                     False,
@@ -1442,7 +1488,8 @@ class RuntimeConfigService:
         current = {
             (row.config_key, row.scope_type, row.scope_id): row
             for row in await self._repository.list_all(session=session)
-            if row.apply_mode is ConfigApplyMode.RESTART_REQUIRED and self._valid_stored_record(row)
+            if self._valid_stored_record(row)
+            and self.registry.get(row.config_key).apply_mode is ConfigApplyMode.RESTART_REQUIRED
         }
         keys = set(current) | set(self._active_restart)
         pending: list[str] = []
@@ -1450,12 +1497,12 @@ class RuntimeConfigService:
             config_key, _scope_type, _scope_id = key
             spec = self.registry.get(config_key)
             current_value = (
-                current[key].value if key in current else spec.default_getter(self._settings)
+                current[key].value if key in current else spec.default_getter(self._environment)
             )
             active_value = (
                 self._active_restart[key].value
                 if key in self._active_restart
-                else spec.default_getter(self._settings)
+                else spec.default_getter(self._environment)
             )
             if current_value != active_value:
                 pending.append(config_key)
@@ -1502,45 +1549,32 @@ class RuntimeConfigService:
         if memory_scope is not None:
             if user_id is not None or group_id is not None:
                 raise ValueError("memory config scope cannot mix canonical and external owners")
-            records, person_id, space_id = await self._repository.read_memory_snapshot(memory_scope)
+            records, person_id, space_id = await self._repository.read_memory_snapshot(
+                memory_scope, keys=self._turn_keys
+            )
         else:
             records, person_id, space_id = await self._repository.read_relevant_snapshot(
-                user_id=user_id, group_id=group_id
+                user_id=user_id, group_id=group_id, keys=self._turn_keys
             )
         by_key: dict[str, list[RuntimeConfigOverrideRecord]] = defaultdict(list)
         for row in records:
             by_key[row.config_key].append(row)
-        restart_by_key: dict[str, list[RuntimeConfigOverrideRecord]] = defaultdict(list)
-        for row in self._active_restart.values():
-            restart_by_key[row.config_key].append(row)
 
         def value(key: str) -> ConfigValue:
             spec = self.registry.get(key)
             shared_context = spec.category == "context" and space_id is not None
             return self._resolve(
                 spec,
-                tuple(
-                    (
-                        restart_by_key
-                        if spec.apply_mode is ConfigApplyMode.RESTART_REQUIRED
-                        else by_key
-                    ).get(key, ())
-                ),
+                tuple(by_key.get(key, ())),
                 user_id=None if shared_context else user_id,
                 group_id=group_id,
                 person_id=None if shared_context else person_id,
                 space_id=space_id,
-                honor_restart_activation=False,
             ).value
 
         delay_min = float(cast(float | int, value("reply.delay_min_seconds")))
         delay_max = float(cast(float | int, value("reply.delay_max_seconds")))
         return RuntimeConfigSnapshot(
-            plugins=PluginRuntimeConfig(
-                hook_timeout_seconds=float(
-                    cast(float | int, value("plugins.hook_timeout_seconds"))
-                ),
-            ),
             context=ContextRuntimeConfig(
                 local_event_limit=int(cast(int, value("context.local_event_limit"))),
                 compact_trigger_tokens=int(cast(int, value("context.compact_trigger_tokens"))),
@@ -1561,11 +1595,9 @@ class RuntimeConfigService:
                     cast(float | int, value("memory.hybrid_semantic_weight"))
                 ),
                 hybrid_rrf_k=int(cast(int, value("memory.hybrid_rrf_k"))),
-                maintenance_enabled=bool(value("memory.maintenance_enabled")),
-                maintenance_interval_seconds=float(
-                    cast(float | int, value("memory.maintenance_interval_seconds"))
-                ),
-                maintenance_batch_limit=int(cast(int, value("memory.maintenance_batch_limit"))),
+                maintenance_enabled=self._settings.memory_maintenance_enabled,
+                maintenance_interval_seconds=self._settings.memory_maintenance_interval_seconds,
+                maintenance_batch_limit=self._settings.memory_maintenance_batch_limit,
             ),
             reply=ReplyRuntimeConfig(
                 delay_min_seconds=delay_min,
@@ -1604,16 +1636,10 @@ class RuntimeConfigService:
                 screenshot_max_pixels=int(cast(int, value("computer.screenshot_max_pixels"))),
             ),
             watchdog=WatchdogRuntimeConfig(
-                check_interval_seconds=float(
-                    cast(float | int, value("watchdog.check_interval_seconds"))
-                ),
-                no_progress_seconds=float(cast(float | int, value("watchdog.no_progress_seconds"))),
-                notify_min_interval_seconds=float(
-                    cast(float | int, value("watchdog.notify_min_interval_seconds"))
-                ),
-                protocol_storage_warn_ratio=float(
-                    cast(float | int, value("watchdog.protocol_storage_warn_ratio"))
-                ),
+                check_interval_seconds=self._settings.watchdog_check_interval_seconds,
+                no_progress_seconds=self._settings.watchdog_no_progress_seconds,
+                notify_min_interval_seconds=self._settings.watchdog_notify_min_interval_seconds,
+                protocol_storage_warn_ratio=self._settings.watchdog_protocol_storage_warn_ratio,
             ),
             web=WebRuntimeConfig(
                 mode=self._settings.web.mode.value,
@@ -1706,12 +1732,12 @@ class RuntimeConfigService:
                 )
         source = (
             "env"
-            if any(field in self._settings.model_fields_set for field in spec.settings_fields)
+            if any(field in self._environment.model_fields_set for field in spec.settings_fields)
             else "default"
         )
         return EffectiveConfigValue(
             key=spec.key,
-            value=spec.default_getter(self._settings),
+            value=spec.default_getter(self._environment),
             source=source,
             scope_type=None,
             scope_id="",
@@ -1725,7 +1751,12 @@ class RuntimeConfigService:
             or not spec.mutable
             or row.scope_type not in spec.allowed_scopes
             or row.value_type != spec.value_type
-            or row.apply_mode is not spec.apply_mode
+            # Older releases stored these same global scalars as startup-only.
+            # Preserve the old row and audit version until the next real edit.
+            or (
+                row.apply_mode is not spec.apply_mode
+                and not (spec.live_settings and row.apply_mode is ConfigApplyMode.RESTART_REQUIRED)
+            )
         ):
             return False
         try:

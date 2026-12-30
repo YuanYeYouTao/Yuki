@@ -28,8 +28,10 @@ Embedding 是事实库的可选派生索引；`memory_facts`、真实证据和 c
 密钥由同目录 `model_profiles.secrets.json` 或所引用的进程环境变量提供，不进入可读配置、profile、
 数据库、日志、命令输出或健康响应。profile 指纹区分 provider、端点、模型、维度、模板和投影长度。v1 默认长度沿用原指纹。切换模板或长度后按新指纹补排，不覆盖旧向量或事实。
 
-非聊天连接变化及其密钥轮换按 `apply_mode=restart` 报告。重启后按新配置匹配不可变 profile。只换密钥不改变指纹，指纹变化才使用另一份 profile，保留旧向量。聊天连接的原热应用
-路径保留。OpenAI 兼容端点使用 `/embeddings`，真实协议错误只按类别报告，不尝试另一种协议或端点。
+向量连接和密钥可以随[模型配置](model-providers.md)在线切换，以该批次的实际应用回执为准。原查询保留发出时的连接、profile 和索引，
+原 worker 停止领取，按原 claim 完成已领取的任务。新查询在对应 profile 就绪前继续走词法检索。
+只换密钥不改变指纹，指纹变化才切换索引，保留旧向量。更改查询指令会换用独立的查询缓存，
+不改变文档指纹。OpenAI 兼容端点使用 `/embeddings`，真实协议错误只按类别报告，不尝试另一种协议或端点。
 
 ## 存储与任务
 
@@ -70,7 +72,7 @@ last_confirmed_at 不改变文档哈希。元数据操作若生成新 fact ID，
 
 ## 配置
 
-新部署默认请求启用；旧部署显式设置 `false` 时继续关闭：
+没有独立连接时，启用状态和型号取自以下设置。
 
 ```dotenv
 MEMORY_EMBEDDING_ENABLED=true
@@ -93,7 +95,12 @@ MEMORY_EMBEDDING_QUERY_CACHE_TTL_SECONDS=600
 MEMORY_EMBEDDING_QUERY_CACHE_MAX_ENTRIES=512
 ```
 
-混合检索可热更新：
+超级管理员通过 `config set memory.embedding_enabled false` 可暂停当前连接。
+取消覆盖后回到独立连接或旧设置的启用状态。显式开启不会启用已关闭的独立连接，也不会补齐缺少的凭据。
+后台索引开关、轮询间隔、每批任务数、重试间隔、投影上限、请求超时和并发数均可热更新。
+轮询设置变化会唤醒 worker。新上限用于后续领取、失败重试和请求，已有任务保留重试时刻。
+
+混合检索也可热更新。
 
 ```dotenv
 MEMORY_SEMANTIC_ENABLED=true
@@ -106,7 +113,8 @@ MEMORY_HYBRID_RRF_K=60
 未配置 bundle 的 `[embedding]` 段时，旧设置缺少 base URL 或 API Key 会使运行时不构造 Provider。开启语义检索但无 Provider 时返回 `not_configured`，继续词法检索。显式启用的 bundle 连接须通过[连接配置校验](../../src/yuki/model_runtime/connections.py)，不能沿用缺配置时的启动假设。
 
 [运行时](../../src/yuki/memory/embedding/runtime.py)支持两种 dense 连接。[Qwen DashScope](../../src/yuki/memory/embedding/qwen.py) 限 1024 维。[OpenAI 兼容连接](../../src/yuki/memory/embedding/openai_compatible.py) 发送配置的正整数 `dimensions` 并校验返回向量，实际可用维度取决于端点与模型。
-查询缓存只存在于 Bot 进程内，重启即清空；TTL 和容量是启动配置，不影响数据库 schema。
+查询缓存只存在于 Bot 进程内，重启即清空。TTL 和容量可热更新，按原写入时刻计算过期，
+缩容时先淘汰最近最少使用的结果，已过期的条目不会因延长 TTL 恢复。
 
 普通 reconcile 按内部 fact ID 做 128 条 keyset 页，集合连接当前 profile 的任务与向量；已有
 向量只在事实 updated_at 较新时重新准备 hash。每页在只读连接读取小列并算 hash，writer 只按

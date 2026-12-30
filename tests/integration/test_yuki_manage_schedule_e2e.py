@@ -318,3 +318,48 @@ async def test_scheduled_undo_checks_the_origin_of_the_inverse(scene):
     assert KEY in undone["output"] and await _value(scene) == before
     assert "喜欢喝茶" in await scene.admin("memory list")
     RESULTS["T10"] = {"memory": blocked["error"], "config": "restored"}
+
+
+async def test_poll_change_does_not_abandon_a_claimed_page(scene, monkeypatch):
+    """Reload between commit and dispatch must not strand leases in the committed batch."""
+    from yuki.persistence.models import AutomationModel
+
+    await _scheduled(scene, "第一项定时查看")
+    await _scheduled(scene, "第二项定时查看")
+    await scene.admin("config set automation.poll_seconds 3600")
+    worker = scene.app.automation_worker
+    repository = scene.app.automation_repository
+    original = repository.claim_due
+    handed_off = []
+    first = asyncio.Event()
+    resume = asyncio.Event()
+    waiting_again = asyncio.Event()
+
+    async def pause_after_commit(**options):
+        async for row in original(**options):
+            if not handed_off:
+                first.set()
+                await resume.wait()
+            handed_off.append(row.id)
+            yield row
+        if handed_off:
+            waiting_again.set()
+
+    monkeypatch.setattr(repository, "claim_due", pause_after_commit)
+    await scene.admin("config set automation.enabled false")
+    await worker.start()
+    try:
+        await asyncio.sleep(1.1)
+        assert not first.is_set()
+        await scene.admin("config set automation.enabled true")
+        await asyncio.wait_for(first.wait(), 5)
+        claimed = {task.id for task in await scene.rows(AutomationModel) if task.claimed_by}
+        assert len(claimed) == 2
+        await scene.admin("config set automation.poll_seconds 900")
+        resume.set()
+        await asyncio.wait_for(waiting_again.wait(), 5)
+        assert set(handed_off) == claimed
+        RESULTS["live_claims"] = {"claimed": len(claimed), "scheduled": len(handed_off)}
+    finally:
+        resume.set()
+        await worker.close()

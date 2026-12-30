@@ -491,7 +491,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
     )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class WorkDeployment:
     """What the deployment gives an activation: native agents, worker admission, storage."""
 

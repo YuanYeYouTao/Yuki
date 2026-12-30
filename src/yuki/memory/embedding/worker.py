@@ -38,6 +38,7 @@ class MemoryEmbeddingWorker:
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._start_lock = asyncio.Lock()
+        self._batches: set[asyncio.Future[None]] = set()
 
     @property
     def running(self) -> bool:
@@ -51,11 +52,25 @@ class MemoryEmbeddingWorker:
                 self._wake.set()
                 self._task = asyncio.create_task(self._run(), name="memory-embedding-worker")
 
-    async def close(self) -> None:
+    def configure(
+        self, *, interval_seconds: float, claim_limit: int, retry_initial_seconds: float
+    ) -> None:
+        self._interval_seconds = interval_seconds
+        self._claim_limit = claim_limit
+        self._retry_initial_seconds = retry_initial_seconds
+        self._wake.set()
+
+    def stop_claiming(self) -> None:
         self._stop.set()
         self._wake.set()
+
+    async def close(self) -> None:
+        self.stop_claiming()
         if self._task is not None:
             await self._task
+        # Dream can also own a batch. Drain its claim before a replacement recovers this profile.
+        if self._batches:
+            await asyncio.wait(self._batches)
 
     async def schedule(self, fact_id: int) -> None:
         if await self._jobs.enqueue_fact(fact_id):
@@ -80,7 +95,18 @@ class MemoryEmbeddingWorker:
                     type(exc).__name__,
                 )
 
-    async def process_once(self) -> int:  # noqa: C901
+    async def process_once(self) -> int:
+        if self._stop.is_set():
+            return 0
+        batch = asyncio.get_running_loop().create_future()
+        self._batches.add(batch)
+        try:
+            return await self._process_batch()
+        finally:
+            self._batches.remove(batch)
+            batch.set_result(None)
+
+    async def _process_batch(self) -> int:  # noqa: C901
         batch_size = min(self._claim_limit, self._provider.capabilities.max_batch_size)
         jobs = await self._jobs.claim(limit=batch_size)
         if not jobs:

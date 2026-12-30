@@ -144,6 +144,10 @@ class TraceRecorder:
         self.record_failures = 0
         self._live_spans: dict[str, dict[str, LiveTraceSpan]] = {}
 
+    def set_limits(self, retention_days: int, max_payload_bytes: int) -> None:
+        self.retention_days = retention_days
+        self.max_payload_bytes = max_payload_bytes
+
     def live_spans(self, conversation_id: str) -> tuple[LiveTraceSpan, ...]:
         """A read-only, restart-ephemeral view; never used for recovery or effects."""
         return tuple(self._live_spans.get(conversation_id, {}).values())

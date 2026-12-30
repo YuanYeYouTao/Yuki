@@ -241,11 +241,7 @@ async def test_explicit_connection_endpoints_are_sent_once(database, tmp_path):
         }
         request = "\n".join((FIRST, *(root + path for path in paths.values())))
         (result,) = await scene.say(request, [apply(connections=values)])
-        assert (
-            result["success"] and result["effective_state"]["status"] == "saved_pending_restart"
-        ), result
-        await scene.close()
-        await scene.start()
+        assert result["success"] and result["effective_state"]["status"] == "applied", result
         scene.answers["/chat/completions"] = lambda _: (200, {"choices": []})
         scene.answers["/audio/transcriptions"] = lambda _: (200, {"text": "received"})
         scene.answers["/embeddings"] = lambda _: (

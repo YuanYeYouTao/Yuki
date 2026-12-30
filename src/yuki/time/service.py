@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -38,10 +39,12 @@ class TimeContextService:
     def __init__(
         self,
         *,
-        default_timezone: str = "Asia/Shanghai",
+        default_timezone: str | Callable[[], str] = "Asia/Shanghai",
         clock: Clock | None = None,
     ) -> None:
-        self._default_timezone = validate_timezone(default_timezone)
+        self._default_timezone = (
+            default_timezone if callable(default_timezone) else validate_timezone(default_timezone)
+        )
         self._clock = clock or SystemClock()
 
     @property
@@ -50,4 +53,6 @@ class TimeContextService:
 
     @property
     def default_timezone(self) -> str:
-        return self._default_timezone
+        return (
+            self._default_timezone() if callable(self._default_timezone) else self._default_timezone
+        )

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import traceback
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -45,10 +46,7 @@ class SelfReflectionWorker:
             service,
         )
         self.control = ReflectionControlRepository(repository.database, settings)
-        self._hours = frozenset(
-            int(v.strip()) for v in settings.memory_self_reflection_schedule_hours.split(",")
-        )
-        self._timezone = ZoneInfo(settings.memory_self_reflection_timezone)
+        self._unsubscribe: Callable[[], None] | None = None
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -57,18 +55,39 @@ class SelfReflectionWorker:
 
     @property
     def running(self) -> bool:
-        return self._task is not None and not self._task.done()
+        return (
+            self._settings.memory_self_reflection_enabled
+            and self._task is not None
+            and not self._task.done()
+        )
+
+    @property
+    def _hours(self) -> frozenset[int]:
+        return frozenset(
+            int(v) for v in self._settings.memory_self_reflection_schedule_hours.split(",")
+        )
 
     async def start(self) -> None:
-        if not self._settings.memory_self_reflection_enabled or (
-            self._task and not self._task.done()
-        ):
+        if self._task and not self._task.done():
             return
         self._stop.clear()
         # There is one Bot/worker; old processing claims now belong to this restart.
         await self._repository.recover_stale_runs(started_before=datetime.now(UTC))
-        await self._repository.scan_new_events()
-        self._task = asyncio.create_task(self._run(), name="memory-self-reflection-worker")
+        enabled = self._settings.memory_self_reflection_enabled
+        if enabled:
+            await self._repository.scan_new_events()
+        self._unsubscribe = self._settings.on_change(
+            (
+                "memory_self_reflection_enabled",
+                "memory_self_reflection_schedule_hours",
+                "memory_self_reflection_timezone",
+                "memory_self_reflection_poll_seconds",
+            ),
+            self._wake.set,
+        )
+        self._task = asyncio.create_task(
+            self._run(scanned=enabled), name="memory-self-reflection-worker"
+        )
         logger.info(
             "memory_self_reflection_started max_batches=%d "
             "daily_requests=%d output_tokens=%d timeout=%s",
@@ -79,6 +98,9 @@ class SelfReflectionWorker:
         )
 
     async def close(self) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         self._stop.set()
         if self._task:
             self._task.cancel()
@@ -99,7 +121,8 @@ class SelfReflectionWorker:
 
     async def process_once(self, now: datetime | None = None, *, force: bool = False) -> int:
         async with self._process_lock:
-            local = (now or datetime.now(UTC)).astimezone(self._timezone)
+            zone = ZoneInfo(self._settings.memory_self_reflection_timezone)
+            local = (now or datetime.now(UTC)).astimezone(zone)
             base = f"{local.date().isoformat()}:{local.hour:02d}"
             if local.hour in self._hours or force:
                 await self.control.enqueue(trigger="scheduled", key=base)
@@ -114,11 +137,14 @@ class SelfReflectionWorker:
         exhausted = False
         while (
             attempted < self._settings.memory_self_reflection_max_batches_per_run
+            and self._settings.memory_self_reflection_enabled
             and not self._stop.is_set()
             and cycle["trigger"] != "retry"
             and not any(row["error"] == "preempted" for row in rows)
         ):
             await self._service.wait_for_quiet()
+            if not self._settings.memory_self_reflection_enabled:
+                break
             await self._repository.scan_new_events()
             batches = await self._repository.claim_due(
                 scheduled_slot=f"{local.date().isoformat()}:{cycle['id'][3:15]}:{attempted}",
@@ -231,10 +257,17 @@ class SelfReflectionWorker:
                     type(exc).__name__,
                 )
 
-    async def _run(self) -> None:
+    async def _run(self, *, scanned: bool) -> None:
         while not self._stop.is_set():
             self._wake.clear()
+            if not self._settings.memory_self_reflection_enabled:
+                await self._wake.wait()
+                continue
             try:
+                # Establish the first watermark on enable, even outside a scheduled hour.
+                if not scanned:
+                    await self._repository.scan_new_events()
+                    scanned = True
                 await self.process_once()
             except asyncio.CancelledError:
                 raise

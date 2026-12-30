@@ -56,6 +56,21 @@ class PluginBundle:
     direct_commands: DirectCommandRouter
     commands: PluginCommandAdapter
 
+    def configure(self, settings: PluginSettings) -> None:
+        """Apply to the existing host, including hooks and HTTP clients already bound."""
+        self.sessions.set_history_limit(settings.plugin_ai_session_max_history_messages)
+        self.events.configure_default_timeout(settings.plugin_hook_timeout_seconds)
+        self.http.configure_limits(
+            timeout_seconds=settings.plugin_http_timeout_seconds,
+            max_response_bytes=settings.plugin_http_max_response_bytes,
+        )
+        self.manager.configure_limits(
+            start_timeout_seconds=settings.plugin_start_timeout_seconds,
+            stop_timeout_seconds=settings.plugin_stop_timeout_seconds,
+            background_task_limit=settings.plugin_background_task_limit,
+            failure_disable_threshold=settings.plugin_failure_disable_threshold,
+        )
+
 
 class PluginModule:
     def __init__(

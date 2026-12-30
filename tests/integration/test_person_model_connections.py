@@ -120,7 +120,7 @@ async def test_superuser_device_discovers_tests_and_saves_original_bundle(author
     assert "verified" in after["saved_api_key_profiles"]
     assert after["document"]["embedding"]["dimensions"] == 8
     assert after["saved_connection_keys"] == ["embedding"]
-    assert after["apply_mode"] == "restart"
+    assert after["apply_mode"] == "hot_reload"
     assert (
         await client.post("admin/v1/models/test", headers=admin, json={"profile_id": "verified"})
     ).json()["data"]["ok"] is True

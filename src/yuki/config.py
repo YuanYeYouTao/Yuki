@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -29,6 +29,7 @@ from yuki.settings_domains import (
     ASRSettings,
     AutomationSettings,
     ConversationSettings,
+    DomainSettings,
     MemorySettings,
     ModelRuntimeSettings,
     OneBotSettings,
@@ -120,6 +121,8 @@ class Settings(BaseSettings):
     soul_file: Path = Path("character/SOUL.md")
     _character_name: str = PrivateAttr(default="")
     _character_revision: int = PrivateAttr(default=-1)
+    _runtime_fields: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _observers: dict[Callable[[], None], tuple[str, ...]] = PrivateAttr(default_factory=dict)
     _soul_document: SoulDocument = PrivateAttr(default=SoulDocument("", ""))
 
     llm_base_url: str = "https://api.openai.com/v1"
@@ -408,13 +411,60 @@ class Settings(BaseSettings):
     def apply_soul_document(self, document: SoulDocument) -> None:
         self._soul_document = document
 
-    def check_updates(self, updates: Mapping[str, object]) -> None:
+    def check_updates(self, updates: Mapping[str, object]) -> Settings:
         """Validate these settings with fields replaced, as a startup would, without file I/O.
 
         Raises the ValidationError a startup with the same values raises; the SOUL file is
         not read, so the check can run inside a SQLite writer.
         """
-        _UpdateCheck(_env_file=None, **{**self.model_dump(), **updates})
+        return _UpdateCheck(_env_file=None, **{**self.model_dump(), **updates})
+
+    def apply_web_mode(self, mode: WebMode) -> None:
+        """The model bundle owns the effective mode independently of scalar overrides."""
+        if mode != self.web.mode:
+            self.web_mode = mode
+            self.__dict__["web"] = self.web.model_copy(update={"web_mode": mode})
+
+    @property
+    def runtime_fields(self) -> frozenset[str]:
+        return self._runtime_fields
+
+    def has_runtime_override(self, field: str) -> bool:
+        return field in self._runtime_fields
+
+    def on_change(
+        self, fields: tuple[str, ...], callback: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Only services with cached resources or sleeping workers need a notification."""
+        self._observers[callback] = fields
+
+        def unsubscribe() -> None:
+            self._observers.pop(callback, None)
+
+        return unsubscribe
+
+    def apply_runtime(self, validated: Settings, fields: frozenset[str]) -> None:
+        """Publish already validated scalars and immutable domain views as one loop step."""
+        changed = self._runtime_fields ^ fields
+        changed |= frozenset(
+            name for name in fields if getattr(self, name) != getattr(validated, name)
+        )
+        self._runtime_fields = fields
+        if not changed:
+            return
+        self.__dict__.update({name: getattr(validated, name) for name in changed})
+        # A model bundle can publish a new web mode between validation and commit.
+        # Copy only the scalar fields owned by this transaction into the current view.
+        for name, view in vars(self).items():
+            if isinstance(view, DomainSettings):
+                affected = changed.intersection(type(view).model_fields)
+                if affected:
+                    self.__dict__[name] = view.model_copy(
+                        update={key: getattr(validated, key) for key in affected}
+                    )
+        for callback, watched in tuple(self._observers.items()):
+            if not changed.isdisjoint(watched):
+                callback()
 
     @property
     def soul(self) -> str:

@@ -49,6 +49,8 @@ class ConfigSpec:
     default_getter: Callable[[Settings], ConfigValue]
     settings_fields: tuple[str, ...] = ()
     category: str = ""
+    # Global scalars also used by persistent services, outside per-turn snapshots.
+    live_settings: bool = False
 
     @property
     def mutable(self) -> bool:
@@ -202,13 +204,6 @@ class ReplyRuntimeConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class PluginRuntimeConfig:
-    """Hot plugin limits that never include credentials or installation paths."""
-
-    hook_timeout_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
 class LLMRuntimeConfig:
     model: str
 
@@ -285,7 +280,6 @@ class VisionRuntimeConfig:
 class RuntimeConfigSnapshot:
     """One internally consistent runtime view for an incoming message."""
 
-    plugins: PluginRuntimeConfig
     context: ContextRuntimeConfig
     memory: MemoryRetrievalRuntimeConfig
     reply: ReplyRuntimeConfig

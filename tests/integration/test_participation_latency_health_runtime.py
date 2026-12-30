@@ -278,9 +278,9 @@ async def test_public_health_does_not_wait_for_authorized_history_detail(
                 is enabled
             )
             assert baseline_payload["memory_self_reflection"]["enabled"] is enabled
-            running = app.memory_self_reflection_worker._task is not None and not (
-                app.memory_self_reflection_worker._task.done()
-            )
+            # A disabled scheduler waits for hot activation and does no reflection work.
+            task = app.memory_self_reflection_worker._task
+            running = enabled and task is not None and not task.done()
             assert baseline_payload["memory_self_reflection"]["running"] is running
             assert baseline_payload["memory_maintenance_last_success_at"] == (
                 app.memory_metrics.maintenance_last_success_at.isoformat()

@@ -20,12 +20,13 @@ from yuki.model_runtime.secrets import read_model_secrets
 
 
 @pytest.fixture
-def embedding_http():
+def embedding_http(loopback_provider):
     state = {"status": 200, "response": None, "requests": []}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            pause = state.get("pause")
             state["requests"].append(
                 {
                     "path": self.path,
@@ -33,6 +34,8 @@ def embedding_http():
                     "authorized": bool(self.headers.get("Authorization")),
                 }
             )
+            if pause is not None:
+                pause.wait(timeout=15)
             response = state["response"] or {
                 "data": [
                     {"index": i, "embedding": [float(i + 1), 0.5]}
@@ -45,7 +48,12 @@ def embedding_http():
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(encoded)))
             self.end_headers()
-            self.wfile.write(encoded)
+            try:
+                self.wfile.write(encoded)
+            except BrokenPipeError:
+                # The timeout scenario releases the response after the client has left.
+                if pause is None:
+                    raise
 
         def log_message(self, *_args):
             pass
@@ -110,7 +118,7 @@ async def test_bundle_sidecar_and_compatible_embedding_real_http(tmp_path, embed
     )
     try:
         assert not settings.memory_embedding_enabled
-        selected = MemoryEmbeddingRuntime._build_provider(
+        selected = MemoryEmbeddingRuntime.prepare_connection(
             settings, connection, keys[connection.api_key_env]
         )
         assert isinstance(selected, OpenAICompatibleEmbeddingProvider)
@@ -118,7 +126,7 @@ async def test_bundle_sidecar_and_compatible_embedding_real_http(tmp_path, embed
         assert selected.profile.provider_id == "openai_compatible"
         await selected.close()
         assert (
-            MemoryEmbeddingRuntime._build_provider(
+            MemoryEmbeddingRuntime.prepare_connection(
                 settings,
                 connection.model_copy(update={"enabled": False}),
                 keys[connection.api_key_env],

@@ -62,7 +62,7 @@ class MemoryClaimProcessor:
         self._settings = settings
         self._facts = facts
         self._validator = validator or MemoryClaimValidator(
-            timezone_name=settings.default_timezone,
+            timezone_name=lambda: settings.default_timezone,
         )
 
     def validate(

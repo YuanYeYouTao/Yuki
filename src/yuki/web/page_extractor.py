@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import ipaddress
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -77,21 +77,21 @@ class DirectPageExtractor:
         self,
         *,
         state: BridgeState,
-        timeout_seconds: float,
+        timeout_seconds: float | Callable[[], float],
         media: MediaResolver | None = None,
         doh_url: str = "",
     ) -> None:
         self.state = state
+        self._timeout = timeout_seconds
+        initial = timeout_seconds() if callable(timeout_seconds) else timeout_seconds
         self.doh = DohResolver(doh_url, timeout_seconds=timeout_seconds) if doh_url else None
-        self._client = (
-            create_web_http_client(timeout_seconds=timeout_seconds) if media is None else None
-        )
+        self._client = create_web_http_client(timeout_seconds=initial) if media is None else None
         self.media = (
             media
             if media is not None
             else MediaResolver(
                 max_download_bytes=2 * 1024 * 1024,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=initial,
                 allow_private_urls=False,
                 client=self._client,
                 host_resolver=self._resolve_host,
@@ -112,7 +112,10 @@ class DirectPageExtractor:
     async def _extract(self, url: str, query: str) -> WebSearchSource:
         normalized = normalize_public_url(url)
         try:
-            page = await self.media.resolve(MediaReference(url=normalized))
+            media = self.media
+            if callable(self._timeout):
+                media = media.with_limits(media.max_download_bytes, self._timeout())
+            page = await media.resolve(MediaReference(url=normalized))
         except MediaResolutionError as exc:
             cause: BaseException = exc
             while cause.__cause__ is not None:

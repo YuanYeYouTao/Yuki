@@ -8,7 +8,7 @@ import os
 import stat
 import tempfile
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import GenericAlias
 from typing import TYPE_CHECKING, Any, get_args, get_origin
@@ -63,9 +63,11 @@ from yuki.model_runtime.semantic_observation import (
     take_semantic_submission,
 )
 from yuki.web.base import WebSearchProvider
+from yuki.web.models import WebMode
 
 if TYPE_CHECKING:
     from yuki.application.modules.web import WebModule
+    from yuki.memory.embedding.provider import EmbeddingProvider
 
 MAX_CONFIG_BYTES = 256 * 1024
 _PUBLIC_PROFILE_FIELDS: dict[str, TypeAdapter[Any]] = {
@@ -151,6 +153,10 @@ class ConfigFileService:
         model_executor: TaskModelExecutor | None = None,
         oauth_accounts: OAuthAccounts | None = None,
         web_module: WebModule | None = None,
+        default_web_mode: WebMode | None = None,
+        embeddings: MemoryEmbeddingRuntime | None = None,
+        activate_connections: Callable[[ModelProfileCatalog, ModelClientPool, set[str]], None]
+        | None = None,
         semantic: Any = None,
     ) -> None:
         self._settings = settings
@@ -161,6 +167,9 @@ class ConfigFileService:
             oauth_accounts_path(settings.model_profiles_file)
         )
         self._web_module = web_module
+        self._embeddings = embeddings
+        self._default_web_mode = default_web_mode or settings.web.mode
+        self._activate_connections = activate_connections
         self._semantic = semantic
         self._lock = asyncio.Lock()
         loaded_keys = (
@@ -191,7 +200,7 @@ class ConfigFileService:
         return identity
 
     def loaded_connections(self) -> dict[str, Any]:
-        """Startup consumers retain their connection and key until restart."""
+        """Report the active connections, including their actual credential availability."""
         result = {}
         for name, (connection, fingerprint) in self._loaded_connection_identity.items():
             item = connection.model_dump(
@@ -203,6 +212,8 @@ class ConfigFileService:
                 name in SEARCH_TARGETS or bool(getattr(connection, "api_key_env", ""))
             ) and not fingerprint:
                 item.update(enabled=False, reason="missing_key")
+            if name == "embedding" and self._embeddings is not None:
+                item["enabled"] = self._embeddings.enabled and self._embeddings.provider is not None
             result[name] = item
         return result
 
@@ -244,7 +255,7 @@ class ConfigFileService:
         return parse_model_profile_catalog(
             content,
             environment=model_profile_environment(settings),
-            web_mode=settings.web.mode,
+            web_mode=self._default_web_mode,
             search_backend=settings.web_search_backend,
             stored=True,
         )
@@ -328,7 +339,7 @@ class ConfigFileService:
             raw = normalize_model_profile_document(
                 loaded,
                 environment=model_profile_environment(self._settings),
-                web_mode=self._settings.web.mode,
+                web_mode=self._default_web_mode,
                 search_backend=self._settings.web_search_backend,
             )
             if not isinstance(raw.get("profiles"), dict):
@@ -460,6 +471,7 @@ class ConfigFileService:
             pending_catalog: ModelProfileCatalog | None = None
             pending_pool: ModelClientPool | None = None
             pending_search: WebSearchProvider | None = None
+            pending_embedding: EmbeddingProvider | None = None
             try:
                 if set(spec) not in ({"document"}, {"document", "api_keys"}) or not isinstance(
                     spec["document"], Mapping
@@ -537,7 +549,7 @@ class ConfigFileService:
                 document = normalize_model_profile_document(
                     document,
                     environment=model_profile_environment(self._settings),
-                    web_mode=self._settings.web.mode,
+                    web_mode=self._default_web_mode,
                     search_backend=self._settings.web_search_backend,
                 )
                 if semantic_to_write is not None:
@@ -560,45 +572,51 @@ class ConfigFileService:
                             "before": self._model_executor.image_route().selection,
                             "saved": image_route(pending_catalog, pending_pool).selection,
                         }
-                if pending_pool is not None and (
-                    self._connection_identity(pending_catalog, saved_keys)
-                    != self._loaded_connection_identity
-                ):
-                    # Validate changed startup-only services before replacing the file.
-                    # Other settings can be saved without reopening unaffected providers.
-                    embedding = pending_catalog.embedding
-                    if document.get("embedding") != existing.get("embedding") or (
-                        embedding and embedding.api_key_env in updates
-                    ):
-                        await MemoryEmbeddingRuntime.check_connection(
+                identity = self._connection_identity(pending_catalog, saved_keys)
+                loaded = self._loaded_connection_identity
+                changed = {
+                    name
+                    for name in identity.keys() | loaded.keys()
+                    if identity.get(name) != loaded.get(name)
+                }
+                mode = (
+                    pending_catalog.search.mode if pending_catalog.search else None
+                ) or self._default_web_mode
+                if pending_pool is not None:
+                    if "vision" in changed and pending_catalog.vision is None:
+                        self._settings.vision.validate_provider()
+                    if "embedding" in changed:
+                        embedding = pending_catalog.embedding
+                        pending_embedding = MemoryEmbeddingRuntime.prepare_connection(
                             self._settings,
                             embedding,
                             pending_pool.api_key_for_alias(embedding.api_key_env)
                             if embedding
                             else "",
                         )
-                    if self._web_module is not None and any(
-                        document.get(field) != existing.get(field)
-                        for field in (
-                            "search",
-                            "search_backend",
-                            "search_connection",
-                            "profiles",
-                            "routes",
-                        )
-                    ):
-                        await self._web_module.check_restart(
-                            self._settings.web, pending_catalog, pending_pool
-                        )
-                    await pending_pool.close()
-                    pending_pool = None
-                elif pending_pool is not None and self._web_module is not None:
-                    pending_search = self._web_module.prepare(pending_catalog, pending_pool)
+                    # Only crossing disabled changes membership of the fixed web tool catalog.
+                    catalog_changed = (mode is WebMode.DISABLED) != (
+                        self._settings.web.mode is WebMode.DISABLED
+                    )
+                    if catalog_changed or (changed and self._activate_connections is None):
+                        if self._web_module is not None:
+                            await self._web_module.check_restart(
+                                self._settings.web.model_copy(update={"web_mode": mode}),
+                                pending_catalog,
+                                pending_pool,
+                            )
+                        if pending_embedding is not None:
+                            await pending_embedding.close()
+                            pending_embedding = None
+                        await pending_pool.close()
+                        pending_pool = None
+                    elif self._web_module is not None:
+                        pending_search = self._web_module.prepare(pending_catalog, pending_pool)
             except BaseException as exc:
                 await asyncio.gather(
                     *(
                         resource.close()
-                        for resource in (pending_search, pending_pool)
+                        for resource in (pending_search, pending_embedding, pending_pool)
                         if resource is not None
                     ),
                     return_exceptions=True,
@@ -608,6 +626,22 @@ class ConfigFileService:
                 ):
                     raise ConfigFileError("validation_error") from exc
                 raise
+
+            def activate(catalog: ModelProfileCatalog, pool: ModelClientPool) -> None:
+                assert self._model_executor is not None
+                # Search activation can reject a concurrent shutdown. Do
+                # that before switching the model router, whose validated
+                # catalog swap is synchronous and has no external I/O.
+                if self._web_module is not None:
+                    self._web_module.activate(pending_search)
+                if self._activate_connections is not None:
+                    self._activate_connections(catalog, pool, changed)
+                if self._embeddings is not None and "embedding" in changed:
+                    self._embeddings.activate_connection(catalog.embedding, pending_embedding)
+                self._model_executor.apply_catalog(catalog, pool)
+                self._settings.apply_web_mode(mode)
+                self._loaded_connection_identity = identity
+                self._catalog = catalog
 
             async def persist_and_activate() -> int:
                 try:
@@ -620,14 +654,7 @@ class ConfigFileService:
                         previous_secret_bytes,
                     )
                     if pending_catalog is not None and pending_pool is not None:
-                        assert self._model_executor is not None
-                        # Search activation can reject a concurrent shutdown. Do
-                        # that before switching the model router, whose validated
-                        # catalog swap is synchronous and has no external I/O.
-                        if self._web_module is not None:
-                            self._web_module.activate(pending_search)
-                        self._model_executor.apply_catalog(pending_catalog, pending_pool)
-                        self._catalog = pending_catalog
+                        activate(pending_catalog, pending_pool)
                     if self._semantic is not None:
                         await self._semantic.apply_configuration(
                             semantic_section,
@@ -661,7 +688,11 @@ class ConfigFileService:
                             await asyncio.gather(
                                 *(
                                     resource.close()
-                                    for resource in (pending_search, pending_pool)
+                                    for resource in (
+                                        pending_search,
+                                        pending_embedding,
+                                        pending_pool,
+                                    )
                                     if resource is not None
                                 ),
                                 return_exceptions=True,

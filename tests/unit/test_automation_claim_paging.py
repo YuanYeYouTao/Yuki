@@ -60,7 +60,7 @@ async def test_first_claim_reaches_executor_before_later_pages_are_claimed(
 
     monkeypatch.setattr(database, "immediate_session", claim_writer)
 
-    async def execute(row):
+    async def execute(row, lease):
         started.append(row.id)
         first_started.set()
         if len(started) == 260:

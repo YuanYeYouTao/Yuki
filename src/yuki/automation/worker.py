@@ -65,6 +65,11 @@ class AutomationWorker:
         self._bindings = bindings
         self._deployment = deployment
         self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
+        settings.on_change(
+            ("automation_enabled", "automation_poll_seconds", "automation_lease_seconds"),
+            self._wake.set,
+        )
         self._task: asyncio.Task[None] | None = None
         self._running: set[asyncio.Task[None]] = set()
 
@@ -95,16 +100,18 @@ class AutomationWorker:
 
     async def _loop(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
+            lease = self._settings.automation_lease_seconds
             try:
                 async for row in self._repository.claim_due(
                     worker_id=uuid.uuid4().hex,
                     now=self._time.clock.now(),
-                    lease_seconds=self._settings.automation_lease_seconds,
-                    enabled=self._settings.automation_enabled,
+                    lease_seconds=lease,
+                    enabled=lambda: self._settings.automation_enabled and not self._wake.is_set(),
                     clock=self._time.clock.now,
                 ):
                     task = asyncio.create_task(
-                        self._process_guarded(row), name=f"automation-{row.id}"
+                        self._process_guarded(row, lease), name=f"automation-{row.id}"
                     )
                     self._running.add(task)
                     task.add_done_callback(self._running.discard)
@@ -112,12 +119,17 @@ class AutomationWorker:
                 logger.exception("automation_poll_failed")
             try:
                 await asyncio.wait_for(
-                    self._stop.wait(), timeout=self._settings.automation_poll_seconds
+                    self._wake.wait(), timeout=self._settings.automation_poll_seconds
                 )
             except TimeoutError:
                 continue
 
-    async def _process_guarded(self, automation: AutomationRecord) -> None:
+    async def _process_guarded(
+        self, automation: AutomationRecord, lease: int | None = None
+    ) -> None:
+        # Keep heartbeat timing consistent with the lease already acquired by this occurrence.
+        if lease is None:
+            lease = self._settings.automation_lease_seconds
         worker_id = automation.claimed_by
         assert worker_id is not None
         assert automation.next_run_at is not None
@@ -126,7 +138,7 @@ class AutomationWorker:
             return await self._repository.renew_claim(
                 automation.id,
                 worker_id,
-                lease_seconds=self._settings.automation_lease_seconds,
+                lease_seconds=lease,
                 clock=self._time.clock.now,
             )
 
@@ -134,8 +146,8 @@ class AutomationWorker:
             async with supervise_lease(
                 renew,
                 lambda: self._repository.claim_expiry(automation.id, worker_id),
-                seconds=self._settings.automation_lease_seconds,
-                interval=max(1, self._settings.automation_lease_seconds / 3),
+                seconds=lease,
+                interval=max(1, lease / 3),
                 clock=lambda: self._time.clock.now().timestamp(),
             ):
                 await self._process(automation)

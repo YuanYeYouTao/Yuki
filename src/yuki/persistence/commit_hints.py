@@ -43,6 +43,7 @@ class _Changes:
     result_owners: set[str] = field(default_factory=set)
     progress: set[str] | None = None
     callbacks: list[Callable[[], None]] = field(default_factory=list)
+    projections: dict[object, Callable[[], None]] = field(default_factory=dict)
     scoped: bool = False
     progress_only: bool = True
 
@@ -54,6 +55,7 @@ class _Changes:
         self.progress_only &= progress_only
 
     def include(self, child: "_Changes") -> None:
+        self.projections.update(child.projections)
         self.receipts.update(child.receipts)
         self.works.extend(child.works)
         self.entries.extend(child.entries)
@@ -97,6 +99,11 @@ def _changes(session: AsyncSession) -> _Changes:
 def scope_commit(session: AsyncSession) -> None:
     """The transaction owner has accounted for all public effects of this write."""
     _changes(session).scoped = True
+
+
+def after_commit(session: AsyncSession, owner: object, publish: Callable[[], None]) -> None:
+    """Publish the last projection for each owner only after a confirmed outer commit."""
+    _changes(session).projections[owner] = publish
 
 
 def notify_only(session: AsyncSession, callback: Callable[[], None]) -> None:
@@ -300,6 +307,8 @@ class CommitHints:
         if changes is None:
             self.publish()
             return
+        for publish in changes.projections.values():
+            publish()
         if self.on_work_ready and (changes.queued_scopes or changes.result_owners):
             self.on_work_ready(changes.queued_scopes, changes.result_owners)
         mixed = bool(changes.receipts or changes.entries or changes.works)

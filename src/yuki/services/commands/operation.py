@@ -11,12 +11,17 @@ from yuki.admin.operations.base import CommandExecutor
 from yuki.memory.dream.repository import DreamRepository
 from yuki.persistence.command_receipts import CommandSuccess
 from yuki.persistence.unit_of_work import state_revision
+from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.commands.family import CommandRefused
 from yuki.services.commands.results import Caller, changed
 
 
 async def change_operation(
-    executor: CommandExecutor, caller: Caller, action: str, identity: str
+    executor: CommandExecutor,
+    memory: MemoryAdminService,
+    caller: Caller,
+    action: str,
+    identity: str,
 ) -> str:
     kind, _, public_id = identity.partition(":")
     if kind != "dream":
@@ -38,15 +43,17 @@ async def change_operation(
         if action == "cancel":
             if not await repo.cancel(public_id, session=session):
                 raise CommandRefused("not_running", "当前状态不能取消。")
+            after = await repo.get_run(public_id, session=session)
+            assert after is not None
             undo = f"memory dream resume {public_id}"
         else:
-            if not await repo.retry_failed(public_id, session=session):
-                raise CommandRefused("no_failed_clusters", "没有可重试的失败组。")
-            if not await repo.start_run(public_id, session=session):
-                raise CommandRefused("not_started", "当前无法重试，原任务未改动。")
+            try:
+                after = await memory.dream_retry(caller.actor, public_id, session=session)
+            except PermissionError as exc:
+                raise CommandRefused("permission_denied", str(exc)) from None
+            except RuntimeError as exc:
+                raise CommandRefused("not_started", str(exc)) from None
             undo = f"operation cancel {identity}"
-        after = await repo.get_run(public_id, session=session)
-        assert after is not None
         rev = state_revision(after.updated_at)
         state: dict[str, Any] = {
             "resource": identity,

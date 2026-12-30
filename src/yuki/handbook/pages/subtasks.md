@@ -30,7 +30,9 @@ keywords: 子任务, 分身, 并行, 同时做, 拆任务, 分工, 后台做, su
 
 超级管理员可以发 `/ai admin config set agent.subagent_concurrency 4`，把她自己的子任务改成最多同时运行 4 个，默认是 2 个。模型请求的总并发还受 `global.llm_concurrency` 影响。
 
-用 `/ai admin config set agent.subagents_enabled false` 暂停派发新的子任务，改成 true 重新打开。已有任务继续处理，委派给外部编码 Agent 的工作不受影响。两项都要重启后才生效。
+用 `/ai admin config set agent.subagents_enabled false` 暂停派发新的子任务，改成 true 重新打开。已有任务继续处理，委派给外部编码 Agent 的工作不受影响。开关和并发都可在线调整，调低上限会等在跑的任务腾出名额。
+
+`agent.work_enabled` 控制普通聊天和宿主调用能否创建新工作。关闭后，之前的工作仍可继续或恢复。
 
 ## 相关
 

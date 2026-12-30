@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -44,9 +45,17 @@ def image_extension(header: bytes) -> str | None:
 
 class NativeMediaPreparer:
     def __init__(
-        self, preprocessor: ImagePreprocessor, *, max_bytes: int = 6_291_456, max_frames: int = 16
+        self,
+        preprocessor: ImagePreprocessor,
+        *,
+        max_bytes: int | Callable[[], int] = 6_291_456,
+        max_frames: int = 16,
     ) -> None:
-        self.preprocessor, self.max_bytes, self.max_frames = preprocessor, max_bytes, max_frames
+        self.preprocessor, self._max_bytes, self.max_frames = preprocessor, max_bytes, max_frames
+
+    @property
+    def max_bytes(self) -> int:
+        return self._max_bytes() if callable(self._max_bytes) else self._max_bytes
 
     def check_budget(
         self, images: tuple[ChatImage, ...], *, max_frames: int | None = None
@@ -59,7 +68,12 @@ class NativeMediaPreparer:
         return images
 
     def prepare_image(
-        self, data: bytes | DownloadedMedia, *, source: str, max_frames: int | None = None
+        self,
+        data: bytes | DownloadedMedia,
+        *,
+        source: str,
+        runtime: VisionRuntimeConfig | None = None,
+        max_frames: int | None = None,
     ) -> tuple[ChatImage, ...]:
         downloaded = (
             data
@@ -73,16 +87,24 @@ class NativeMediaPreparer:
         )
         if len(downloaded.content) > MAX_IMAGE_BYTES:
             raise ImagePreprocessingError("too_large", "图片超过读取预算")
-        prepared = self.preprocessor.prepare(
+        encoder = self.preprocessor.encoder
+        maximum = (
+            min(runtime.max_frames_per_turn, runtime.gif_max_frames)
+            if runtime
+            else min(self.max_frames, encoder.gif_max_frames)
+        )
+        if max_frames is not None:
+            maximum = min(maximum, max_frames)
+        prepared = encoder.prepare(
             downloaded,
             # PreparedVisualInput's transport label is legacy; ChatImage keeps
             # the actual Host source dependency below.
             source="reply" if source == "reply" else "current",
-            max_frames=max_frames or self.max_frames,
+            max_frames=maximum,
         )
         return self.check_budget(
             tuple(ChatImage(data_url=f.data_url, source=source) for f in prepared.frames),
-            max_frames=max_frames,
+            max_frames=maximum,
         )
 
     async def prepare_video(
@@ -105,7 +127,9 @@ class NativeMediaPreparer:
         image = await media_io(image_bytes)
         if image is not None:
             return await media_io(
-                partial(self.prepare_image, image, source=source, max_frames=max_frames)
+                partial(
+                    self.prepare_image, image, source=source, runtime=runtime, max_frames=max_frames
+                )
             )
         maximum = (
             min(runtime.max_frames_per_turn, runtime.video_max_frames)

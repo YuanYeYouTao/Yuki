@@ -887,11 +887,13 @@ class MemoryAdminService:
             raise RuntimeError("Memory Dream Worker 当前不可用")
         return await self._dream.resume(public_id)
 
-    async def dream_retry(self, actor: AdminActor, public_id: str) -> DreamRun:
-        await self._require_superuser(actor)
+    async def dream_retry(
+        self, actor: AdminActor, public_id: str, *, session: AsyncSession | None = None
+    ) -> DreamRun:
+        await self._require_superuser(actor, session=session)
         if self._dream is None:
             raise RuntimeError("Memory Dream Worker 当前不可用")
-        return await self._dream.retry(public_id)
+        return await self._dream.retry(public_id, session=session)
 
     async def dream_rollback_operation(self, actor: AdminActor, public_id: str) -> bool:
         await self._require_superuser(actor)
@@ -1111,8 +1113,10 @@ class MemoryAdminService:
         ):
             raise PermissionError("普通用户不能修改群共同事实")
 
-    async def _require_superuser(self, actor: AdminActor) -> None:
-        if not await self._is_superuser(actor):
+    async def _require_superuser(
+        self, actor: AdminActor, *, session: AsyncSession | None = None
+    ) -> None:
+        if not await self._is_superuser(actor, session=session):
             raise PermissionError("只有超级管理员可以执行此记忆管理操作")
 
     async def _is_superuser(

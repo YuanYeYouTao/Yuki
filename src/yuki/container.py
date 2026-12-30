@@ -143,6 +143,8 @@ if TYPE_CHECKING:
 
     from yuki.conversation.ordinary_admission import OrdinaryParticipationBinding
     from yuki.domain.messages import ChatResponse
+    from yuki.model_runtime.pool import ModelClientPool
+    from yuki.model_runtime.profiles import ModelProfileCatalog
     from yuki.services.agent_tools import ToolRuntime
 
 
@@ -162,6 +164,7 @@ class ApplicationContainer:
         vision_provider: VisionProvider | None = None,
         workspace_store: WorkspaceStore | None = None,
     ) -> None:
+        default_web_mode = settings.web.mode
         profiles = load_model_profile_catalog(
             settings.model_profiles_file,
             environment=model_profile_environment(settings),
@@ -206,15 +209,13 @@ class ApplicationContainer:
         self.route_monitor = RouteMonitor(self.presence_router)
         self.tool_receipts = ToolReceiptRepository(
             self.database,
-            reflection_excerpt_characters=settings.memory_self_reflection_tool_receipt_characters,
-            reflection_retention_days=settings.memory_self_reflection_tool_receipt_retention_days,
+            reflection_settings=settings,
         )
         self.tool_artifacts = ToolArtifactRepository(
             self.database,
             settings.data_directory / "tool_artifacts",
             retention_seconds=settings.tooling_result_artifact_retention_seconds,
-            max_media_bytes=settings.vision_max_prepared_bytes,
-            max_media_frames=settings.vision_max_frames_per_turn,
+            max_media_bytes=lambda: settings.vision_max_prepared_bytes,
         )
         self.conversation_scopes = persistence.conversation_scopes
         self.scoped_events = persistence.scoped_events
@@ -224,7 +225,7 @@ class ApplicationContainer:
         self.memory_audit = persistence.memory_audit
         self.memory_metrics = persistence.memory_metrics
         self.time_context = TimeContextService(
-            default_timezone=settings.default_timezone,
+            default_timezone=lambda: settings.default_timezone,
         )
         model_runtime = ModelRuntimeModule(
             settings.model_runtime,
@@ -245,10 +246,35 @@ class ApplicationContainer:
             if embedding_connection
             else "",
         )
+        self.runtime_config.activation_checks["memory.embedding_enabled"] = (
+            self.memory_embeddings.validate_activation
+        )
+        self.runtime_config.activation_checks["vision.enabled"] = lambda candidate: (
+            candidate.vision.validate_provider()
+        )
         self.model_invocations = model_runtime.invocations
         self.models = model_runtime.executor
+        settings.on_change(
+            ("global_llm_concurrency",),
+            lambda: self.models.set_concurrency(settings.global_llm_concurrency),
+        )
+        settings.on_change(
+            ("memory_self_reflection_timeout_seconds", "memory_self_reflection_quiet_seconds"),
+            lambda: self.models.update_reflection_settings(
+                timeout_seconds=settings.memory_self_reflection_timeout_seconds,
+                quiet_seconds=settings.memory_self_reflection_quiet_seconds,
+            ),
+        )
+        traces = self.models.traces
+        assert traces is not None
+        settings.on_change(
+            ("execution_trace_retention_days", "execution_trace_max_payload_bytes"),
+            lambda: traces.set_limits(
+                settings.execution_trace_retention_days, settings.execution_trace_max_payload_bytes
+            ),
+        )
         web_module = WebModule(
-            settings.web,
+            settings,
             lifecycle=self.lifecycle,
             catalog=self.model_profiles,
             clients=model_runtime.clients,
@@ -256,7 +282,7 @@ class ApplicationContainer:
         )
         self.web_provider = web_module.build().provider
         media = MediaModule(
-            settings=settings.vision,
+            settings=settings,
             analyses=persistence.media_analyses,
             lifecycle=self.lifecycle,
             provider=vision_provider,
@@ -304,7 +330,7 @@ class ApplicationContainer:
             media.resolver,
             media.image_preprocessor,
             gateway_registry=self.gateway_registry,
-            max_prepared_bytes=settings.vision_max_prepared_bytes,
+            max_prepared_bytes=lambda: settings.vision_max_prepared_bytes,
             videos=videos,
         )
         self.workspace_service = WorkspaceService(
@@ -314,7 +340,7 @@ class ApplicationContainer:
             visual_inspector=WorkspaceInspector(
                 store,
                 media.image_preprocessor,
-                max_prepared_bytes=settings.vision_max_prepared_bytes,
+                max_prepared_bytes=lambda: settings.vision_max_prepared_bytes,
                 videos=videos,
             ),
         )
@@ -347,7 +373,9 @@ class ApplicationContainer:
         self.emoji_delivery = self.social_service.emoji_delivery
         self.gateway_registry.on_ready = self.social_service.wake_deliveries
         self.resident_memory = ResidentMemory(self.database)
-        self.episode_index = EpisodeIndex(self.database, timezone=settings.memory_dream_timezone)
+        self.episode_index = EpisodeIndex(
+            self.database, timezone=lambda: settings.memory_dream_timezone
+        )
         self.skill_directory = SkillDirectory(self.database)
         self.conversation_module = ConversationModule(
             settings=settings,
@@ -412,7 +440,7 @@ class ApplicationContainer:
         self.work_scheduler = WorkScheduler(
             works,
             self.work_resumer.resume,
-            chat_admission_enabled=self.settings.runtime_work_enabled,
+            chat_admission_enabled=lambda: settings.runtime_work_enabled,
         )
         self.runtime.bindings.on_yield = self.work_scheduler.wake_after_yield
         children = SubagentRepository(works)
@@ -447,6 +475,13 @@ class ApplicationContainer:
             external_agents=self.external_agents,
             max_concurrency=self.settings.subagent_concurrency,
         )
+
+        def update_workers() -> None:
+            self.subagent_scheduler.admission_enabled = settings.subagents_enabled
+            self.subagent_scheduler.max_concurrency = settings.subagent_concurrency
+            self.chat.work_deployment.subagents_enabled = settings.subagents_enabled
+
+        settings.on_change(("subagents_enabled", "subagent_concurrency"), update_workers)
         self.runtime.register_worker("runtime_work", self.work_scheduler)
         self.runtime.register_worker("subagents", self.subagent_scheduler)
         self.memory_mutations = conversation.memory_mutations
@@ -505,7 +540,7 @@ class ApplicationContainer:
                 router=self.presence_router,
             ),
             effect_gate=self.conversation_effect_gate,
-            effect_gate_timeout_seconds=settings.conversation_effect_gate_timeout_seconds,
+            effect_gate_timeout_seconds=lambda: settings.conversation_effect_gate_timeout_seconds,
         )
         self.plugin_background_turns = PluginBackgroundTurnWorker(
             repository=self.plugin_notification_repository,
@@ -530,6 +565,10 @@ class ApplicationContainer:
         )
         plugins = self.plugin_module.build()
         self.plugins = plugins
+        settings.on_change(
+            tuple(type(settings.plugins).model_fields),
+            lambda: plugins.configure(settings.plugins),
+        )
         self.plugin_events = plugins.events
         self.plugin_manager = plugins.manager
 
@@ -548,6 +587,9 @@ class ApplicationContainer:
             model_executor=self.models,
             oauth_accounts=model_runtime.accounts,
             web_module=web_module,
+            default_web_mode=default_web_mode,
+            activate_connections=self._activate_connections,
+            embeddings=self.memory_embeddings,
             semantic=self.semantic_participation,
         )
 
@@ -736,9 +778,12 @@ class ApplicationContainer:
             computer=self.client_computer,
         )
         self._cleanup_stop = asyncio.Event()
+        self._cleanup_wake = asyncio.Event()
+        settings.on_change(("processed_event_cleanup_seconds",), self._cleanup_wake.set)
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_last_error: str | None = None
         self.watchdog = self._build_watchdog()
+        settings.on_change(("watchdog_check_interval_seconds",), self.watchdog.check_requested.set)
         self.models.fallback_event = self.watchdog.check_requested
         self._register_lifecycle()
 
@@ -756,6 +801,22 @@ class ApplicationContainer:
 
     async def _participation_runtime_context(self, runtime: ToolRuntime) -> dict[str, Any] | None:
         return await self.semantic_participation.runtime_context(runtime)
+
+    def _activate_connections(
+        self, catalog: ModelProfileCatalog, clients: ModelClientPool, changed: set[str]
+    ) -> None:
+        """Swap only changed services in the same loop step as their model routes."""
+        if "vision" in changed:
+            vision = catalog.vision
+            self.media.activate_connection(
+                vision, clients.api_key_for_alias(vision.api_key_env) if vision else ""
+            )
+        if "asr" in changed:
+            asr = catalog.asr
+            self.asr.activate_connection(
+                asr, clients.api_key_for_alias(asr.api_key_env) if asr else ""
+            )
+        self.model_profiles = catalog
 
     def _create_plugin_context(
         self,
@@ -800,7 +861,7 @@ class ApplicationContainer:
         context = HostPluginContext(
             plugin_id=manifest.id,
             approved_permissions=permissions,
-            scheduler_task_limit=min(
+            scheduler_task_limit=lambda: min(
                 manifest.limits.background_tasks,
                 self.settings.plugin_background_task_limit,
             ),
@@ -842,7 +903,7 @@ class ApplicationContainer:
                 media_artifacts=self.plugin_media_artifacts,
                 native_media=NativeMediaPreparer(
                     self.media.image_preprocessor,
-                    max_bytes=self.settings.vision_max_prepared_bytes,
+                    max_bytes=lambda: self.settings.vision_max_prepared_bytes,
                 ),
                 media_storage_mb=manifest.limits.storage_mb,
             ),
@@ -1163,6 +1224,7 @@ class ApplicationContainer:
 
     async def _close_cleanup(self) -> None:
         self._cleanup_stop.set()
+        self._cleanup_wake.set()
         if self._cleanup_task is not None:
             await self._cleanup_task
 
@@ -1184,6 +1246,7 @@ class ApplicationContainer:
 
     async def _cleanup_loop(self) -> None:  # noqa: C901
         while not self._cleanup_stop.is_set():
+            self._cleanup_wake.clear()
             try:
                 runtime = await self.runtime_config.snapshot()
                 web_deleted = await self.persistence.web_sources.cleanup_expired(
@@ -1223,7 +1286,7 @@ class ApplicationContainer:
                 logger.error("processed_event_cleanup_failed", exc_info=exc)
             try:
                 await asyncio.wait_for(
-                    self._cleanup_stop.wait(),
+                    self._cleanup_wake.wait(),
                     timeout=self.settings.processed_event_cleanup_seconds,
                 )
             except TimeoutError:

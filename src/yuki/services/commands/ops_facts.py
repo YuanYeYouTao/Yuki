@@ -93,7 +93,10 @@ def paged(lines: list[str], command: str, page: int) -> list[str]:
 class ManagementFacts:
     def __init__(self, app: ApplicationContainer) -> None:
         self.app = app
-        self.zone = ZoneInfo(app.settings.default_timezone)
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.app.settings.default_timezone)
 
     async def show(self, caller: Caller, action: str, argument: str) -> str:
         if argument:
@@ -261,7 +264,8 @@ class ManagementFacts:
 
     async def usage(self, period: str, page: int = 1) -> str:
         now = datetime.now(UTC)
-        start = now.astimezone(self.zone).replace(hour=0, minute=0, second=0, microsecond=0)
+        zone = self.zone
+        start = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
         starts = {
             "today": start,
             "24h": now - timedelta(days=1),
@@ -298,11 +302,11 @@ class ManagementFacts:
                     )
                     and prev.profile_id != call.profile_id
                 )
-                day = call.created_at.replace(tzinfo=UTC).astimezone(self.zone).date()
+                day = call.created_at.replace(tzinfo=UTC).astimezone(zone).date()
                 groups[(day, call.profile_id, call.model)].include(call, moved)
                 total.include(call, moved)
                 prev = call
-        lines = [f"{period}（{self.zone}），有记录的用量：{total.line()}"]
+        lines = [f"{period}（{zone}），有记录的用量：{total.line()}"]
         catalog = self.app.models.router.catalog
         for label in catalog.oauth_accounts:
             plan = await plan_usage(catalog, self.app.model_invocations, label)

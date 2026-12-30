@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -25,7 +26,7 @@ class WorkspaceInspector:
         store: WorkspaceStore,
         preprocessor: ImagePreprocessor,
         *,
-        max_prepared_bytes: int = 6_291_456,
+        max_prepared_bytes: int | Callable[[], int] = 6_291_456,
         videos: VideoWatcher | None = None,
     ) -> None:
         self.store = store
@@ -95,7 +96,7 @@ class WorkspaceInspector:
                         self.preparer.prepare_image,
                         data,
                         source="workspace",
-                        max_frames=runtime.max_frames_per_turn if runtime else None,
+                        runtime=runtime,
                     )
                     mode = "image"
             except (ImagePreprocessingError, VisionProcessingError) as exc:

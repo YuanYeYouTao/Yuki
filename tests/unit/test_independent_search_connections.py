@@ -251,7 +251,7 @@ async def test_model_search_and_page_reading_never_select_tavily_by_key(
     direct = AsyncMock(return_value=source)
     monkeypatch.setattr(DirectPageExtractor, "_extract", direct)
 
-    def reject_tavily(_self):
+    def reject_tavily(_self, _api_key):
         pytest.fail("a model search must not construct an unrelated Tavily service")
 
     monkeypatch.setattr(WebModule, "_tavily", reject_tavily)
@@ -321,7 +321,7 @@ async def test_page_reading_remains_direct_without_a_local_search_connection(
     direct = AsyncMock(return_value=source)
     monkeypatch.setattr(DirectPageExtractor, "_extract", direct)
 
-    def reject_tavily(_self):
+    def reject_tavily(_self, _api_key):
         pytest.fail("a Tavily key must not supply an unselected local backend")
 
     monkeypatch.setattr(WebModule, "_tavily", reject_tavily)
@@ -349,7 +349,7 @@ async def test_explicit_tavily_backend_remains_selected(
 ):
     main = profile("main", ModelProtocol.CHAT_COMPLETIONS, search_mode=search_mode)
     tavily = SimpleNamespace(search=AsyncMock(), extract=AsyncMock(), close=AsyncMock())
-    monkeypatch.setattr(WebModule, "_tavily", lambda _self: tavily)
+    monkeypatch.setattr(WebModule, "_tavily", lambda _self, _api_key: tavily)
     module = WebModule(
         settings(
             tmp_path,
@@ -585,7 +585,7 @@ async def test_explicit_bridge_and_external_choices_use_their_declared_connectio
         search=AsyncMock(return_value=WebSearchResponse("query", (), "tavily", 0)),
         close=AsyncMock(),
     )
-    monkeypatch.setattr(WebModule, "_tavily", lambda _self: tavily)
+    monkeypatch.setattr(WebModule, "_tavily", lambda _self, _api_key: tavily)
     clients = ModelClientPool(secret_overrides={"OWN_KEY": "own-key", "SHARED_KEY": "shared-key"})
     module = WebModule(
         settings(tmp_path, tavily_api_key="explicit-tavily-key").web,

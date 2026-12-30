@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, literal, select, update
+from sqlalchemy import Select, func, literal, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import load_only
 
@@ -49,6 +49,23 @@ def progress_page(cycle: dict[str, Any], page: int) -> list[tuple[str, dict[str,
     return entries
 
 
+def _daily_requests(local: datetime) -> Select[tuple[int]]:
+    """Reproject historical requests onto today's local day without rewriting receipts."""
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+    day = timedelta(days=1)
+    start = midnight.astimezone(UTC)
+    end = (midnight + day).astimezone(UTC)
+    # The indexed date used the zone at dispatch. Python UTC offsets are strictly
+    # less than a day, so it bounds the candidates even after a date-line change.
+    return select(func.count(Request.id)).where(
+        Request.local_date.between(
+            (start - day).date().isoformat(), (end + day).date().isoformat()
+        ),
+        Request.created_at >= start,
+        Request.created_at < end,
+    )
+
+
 class ReflectionDailyLimit(RuntimeError):
     pass
 
@@ -60,22 +77,16 @@ class ReflectionControlRepository:
     async def reserve_request(self, run_id: int, attempt_kind: str = "initial") -> int:
         async with self.database.immediate_session() as session:
             now = datetime.now(UTC)
-            day = (
-                now.astimezone(ZoneInfo(self.settings.memory_self_reflection_timezone))
-                .date()
-                .isoformat()
-            )
+            local = now.astimezone(ZoneInfo(self.settings.memory_self_reflection_timezone))
             # INSERT..SELECT makes the daily limit atomic, including repairs and transport retries.
-            count = (
-                select(func.count(Request.id)).where(Request.local_date == day).scalar_subquery()
-            )
+            count = _daily_requests(local).scalar_subquery()
             stmt = (
                 insert(Request)
                 .from_select(
                     ["run_id", "local_date", "created_at", "status", "attempt_kind"],
                     select(
                         literal(run_id),
-                        literal(day),
+                        literal(local.date().isoformat()),
                         literal(now),
                         literal("reserved"),
                         literal(attempt_kind),
@@ -98,11 +109,7 @@ class ReflectionControlRepository:
 
     async def snapshot(self) -> dict[str, Any]:
         now = datetime.now(UTC)
-        day = (
-            now.astimezone(ZoneInfo(self.settings.memory_self_reflection_timezone))
-            .date()
-            .isoformat()
-        )
+        local = now.astimezone(ZoneInfo(self.settings.memory_self_reflection_timezone))
         groups = {
             name: {"events": 0, "conversations": 0}
             for name in (
@@ -138,12 +145,7 @@ class ReflectionControlRepository:
                     )
                 )
             ).all()
-            calls = int(
-                await session.scalar(
-                    select(func.count(Request.id)).where(Request.local_date == day)
-                )
-                or 0
-            )
+            calls = int(await session.scalar(_daily_requests(local)) or 0)
             ingress = int(
                 await session.scalar(
                     select(MemorySelfReflectionRuntimeModel.ingress_events_total).where(

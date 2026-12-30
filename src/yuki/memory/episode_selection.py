@@ -423,14 +423,13 @@ class EpisodeSelection:
     ) -> None:
         self._settings = settings
         self._database = database
-        self._timezone = settings.memory_dream_timezone
         self.comparator = EpisodeComparator(
             settings=settings, structured=structured, concurrency=concurrency
         )
 
     async def prepare(self) -> EpisodePreparation:
         async with self._database.read_session() as session:
-            return await prepare_episodes(session, self._timezone)
+            return await prepare_episodes(session, self._settings.memory_dream_timezone)
 
     async def run(self, run_public_id: str, *, slots: int) -> EpisodeRunOutcome:
         """Every audience at most one call; ``slots`` of the shared cap for the calls.
@@ -645,7 +644,7 @@ class EpisodeGeneration:
         concurrency: ConcurrencyManager,
     ) -> None:
         self._database = database
-        self._timezone = settings.memory_dream_timezone
+        self._settings = settings
         self._comparator = EpisodeComparator(
             settings=settings, structured=StructuredTaskRunner(models), concurrency=concurrency
         )
@@ -654,7 +653,7 @@ class EpisodeGeneration:
         async with self._database.read_session() as session:
             rows = {row.owner: row for row in await load_index_rows(session) if row.current}
             through = await max_fact_id(session)
-            visible = await visible_episodes(session, self._timezone)
+            visible = await visible_episodes(session, self._settings.memory_dream_timezone)
             if conversation_ids is None:
                 owners = sorted(visible.by_owner, key=lambda item: item.label)
             else:

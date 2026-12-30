@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import httpx
@@ -15,11 +14,11 @@ from yuki.memory.embedding.models import (
     EmbeddingUsage,
     EmbeddingVector,
 )
-from yuki.memory.embedding.provider import EmbeddingProviderError
+from yuki.memory.embedding.provider import EmbeddingProviderError, HTTPEmbeddingProvider
 from yuki.memory.embedding.qwen import _endpoint_identity
 
 
-class OpenAICompatibleEmbeddingProvider:
+class OpenAICompatibleEmbeddingProvider(HTTPEmbeddingProvider):
     def __init__(
         self,
         *,
@@ -34,7 +33,7 @@ class OpenAICompatibleEmbeddingProvider:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         root = base_url.rstrip("/").removesuffix("/embeddings")
-        self._profile = EmbeddingProviderProfile(
+        profile = EmbeddingProviderProfile(
             provider_id="openai_compatible",
             model_id=model,
             dimensions=dimensions,
@@ -44,12 +43,7 @@ class OpenAICompatibleEmbeddingProvider:
         )
         self._url = f"{root}/embeddings"
         self._api_key = api_key
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._semaphore = asyncio.Semaphore(http_concurrency)
-
-    @property
-    def profile(self) -> EmbeddingProviderProfile:
-        return self._profile
+        super().__init__(profile, client, timeout_seconds, http_concurrency)
 
     @property
     def capabilities(self) -> EmbeddingProviderCapabilities:
@@ -67,7 +61,7 @@ class OpenAICompatibleEmbeddingProvider:
         return await self._embed((text,))
 
     async def _embed(self, texts: tuple[str, ...]) -> EmbeddingBatchResult:
-        async with self._semaphore:
+        async with self._request_slot():
             try:
                 response = await self._client.post(
                     self._url,
@@ -140,9 +134,6 @@ class OpenAICompatibleEmbeddingProvider:
                 request_id=request_id,
             ),
         )
-
-    async def close(self) -> None:
-        await self._client.aclose()
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(profile={self.profile!r})"

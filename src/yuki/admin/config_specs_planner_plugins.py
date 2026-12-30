@@ -95,9 +95,10 @@ def planner_plugin_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "plugins.hook_timeout_seconds",
             "插件 Hook 超时",
-            "单个插件事件 Hook 的最长执行秒数。",
+            "插件事件 Hook 的默认超时秒数。已声明独立超时的 Hook 沿用自己的设置。",
             value_type="number",
             scopes=_G,
+            live_settings=True,
             getter=_field("plugin_hook_timeout_seconds"),
             settings_fields=("plugin_hook_timeout_seconds",),
             category="plugins",

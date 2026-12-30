@@ -49,6 +49,7 @@ def _spec(
     settings_fields: tuple[str, ...] = (),
     category: str,
     sensitive: bool = False,
+    live_settings: bool = False,
 ) -> ConfigSpec:
     return ConfigSpec(
         key=key,
@@ -61,6 +62,7 @@ def _spec(
         apply_mode=mode,
         permission="superuser",
         sensitive=sensitive,
+        live_settings=live_settings,
         default_getter=getter,
         settings_fields=settings_fields,
         category=category,

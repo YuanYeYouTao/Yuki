@@ -6,6 +6,7 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -923,7 +924,14 @@ class DreamRepository:
             )
         return self._cluster(row) if row is not None else None
 
-    async def start_run(self, public_id: str, *, session: AsyncSession | None = None) -> bool:
+    async def start_run(
+        self, public_id: str, *, retry: bool = False, session: AsyncSession | None = None
+    ) -> bool:
+        """Admit one run and requeue only its unfinished groups in the same writer.
+
+        A published run has no pending work. Only a retry with actual candidates
+        can reopen it, including a completed run with budget-deferred groups.
+        """
         now = datetime.now(UTC)
         async with optional_session(self.database, session, write=True) as active:
             other = await active.scalar(
@@ -938,28 +946,67 @@ class DreamRepository:
             )
             if other:
                 return False
-            result = await active.execute(
-                update(MemoryDreamRunModel)
-                .where(
+            states = (
+                (DreamRunStatus.CANCELLED, DreamRunStatus.PARTIAL_FAILED, DreamRunStatus.COMPLETED)
+                if retry
+                else (DreamRunStatus.PLANNED, DreamRunStatus.CANCELLED)
+            )
+            run = await active.scalar(
+                select(MemoryDreamRunModel).where(
                     MemoryDreamRunModel.public_id == public_id,
-                    MemoryDreamRunModel.status.in_(
-                        (
-                            DreamRunStatus.PLANNED.value,
-                            DreamRunStatus.PARTIAL_FAILED.value,
-                            DreamRunStatus.CANCELLED.value,
-                        )
-                    ),
-                )
-                .values(
-                    status=DreamRunStatus.RUNNING.value,
-                    started_at=func.coalesce(MemoryDreamRunModel.started_at, now),
-                    cancelled_at=None,
-                    completed_at=None,
-                    error_category=None,
-                    updated_at=now,
+                    MemoryDreamRunModel.status.in_(states),
                 )
             )
-        return bool(cast(CursorResult[Any], result).rowcount)
+            if run is None:
+                return False
+            if retry:
+                cluster = MemoryDreamClusterModel
+                queued = await active.execute(
+                    update(cluster)
+                    .where(
+                        cluster.run_id == run.id,
+                        or_(
+                            cluster.status.in_(
+                                (DreamClusterStatus.FAILED, DreamClusterStatus.STALE)
+                            ),
+                            (cluster.status == DreamClusterStatus.SKIPPED)
+                            & (cluster.error_category == "budget_deferred"),
+                        ),
+                    )
+                    .values(
+                        status=DreamClusterStatus.PENDING.value,
+                        error_category=None,
+                        completed_at=None,
+                        updated_at=now,
+                    )
+                )
+                if not cast(CursorResult[Any], queued).rowcount:
+                    return False
+                # Older retries incremented the run counters again. Derive the
+                # current outcome from its original groups, keeping all attempts.
+                run.completed_clusters = (
+                    await active.scalar(
+                        select(func.count())
+                        .select_from(cluster)
+                        .where(
+                            cluster.run_id == run.id,
+                            cluster.status.in_(
+                                (DreamClusterStatus.COMPLETED, DreamClusterStatus.SKIPPED)
+                            ),
+                        )
+                    )
+                    or 0
+                )
+                run.failed_clusters = 0
+                run.statistics_json = func.json_set(
+                    MemoryDreamRunModel.statistics_json, "$.budget_deferred_clusters", 0
+                )
+            run.status = DreamRunStatus.RUNNING.value
+            run.started_at = run.started_at or now
+            run.cancelled_at = run.completed_at = run.error_category = None
+            run.updated_at = now
+            await active.flush()
+        return True
 
     async def active_run(self) -> DreamRun | None:
         async with self.database.read_session() as session:
@@ -1023,7 +1070,7 @@ class DreamRepository:
         *,
         run_public_id: str,
         cluster_id: int,
-        maximum: int,
+        maximum: int | Callable[[], int],
     ) -> bool:
         """Persist one actual API attempt before issuing it, including failed attempts."""
 
@@ -1047,7 +1094,8 @@ class DreamRepository:
             if row is None:
                 return False
             run, cluster = row
-            if run.model_calls >= maximum:
+            # A limit change can commit while the request waits for this writer.
+            if run.model_calls >= (maximum() if callable(maximum) else maximum):
                 return False
             run.model_calls += 1
             run.updated_at = now
@@ -1090,10 +1138,9 @@ class DreamRepository:
                 elif status in {
                     DreamClusterStatus.COMPLETED,
                     DreamClusterStatus.SKIPPED,
-                    DreamClusterStatus.STALE,
                 }:
                     run.completed_clusters += 1
-                if status is DreamClusterStatus.FAILED:
+                elif status in {DreamClusterStatus.FAILED, DreamClusterStatus.STALE}:
                     run.failed_clusters += 1
                     run.error_category = row.error_category
                 run.updated_at = now
@@ -1181,31 +1228,6 @@ class DreamRepository:
                 )
             )
         return bool(cast(CursorResult[Any], result).rowcount)
-
-    async def retry_failed(self, public_id: str, *, session: AsyncSession | None = None) -> int:
-        now = datetime.now(UTC)
-        async with optional_session(self.database, session, write=True) as session:
-            run_id = await session.scalar(
-                select(MemoryDreamRunModel.id).where(MemoryDreamRunModel.public_id == public_id)
-            )
-            if run_id is None:
-                return 0
-            result = await session.execute(
-                update(MemoryDreamClusterModel)
-                .where(
-                    MemoryDreamClusterModel.run_id == run_id,
-                    MemoryDreamClusterModel.status.in_(
-                        (DreamClusterStatus.FAILED.value, DreamClusterStatus.STALE.value)
-                    ),
-                )
-                .values(
-                    status=DreamClusterStatus.PENDING.value,
-                    error_category=None,
-                    completed_at=None,
-                    updated_at=now,
-                )
-            )
-        return int(cast(CursorResult[Any], result).rowcount or 0)
 
     async def reset_processing_after_restart(self) -> int:
         """Recover bounded batches from committed operations, without replaying effects."""
@@ -1710,6 +1732,7 @@ class DreamRepository:
             updated_at=row.updated_at,
             started_at=row.started_at,
             completed_at=row.completed_at,
+            published_at=row.published_at,
             cancelled_at=row.cancelled_at,
             rolled_back_at=row.rolled_back_at,
         )

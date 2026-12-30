@@ -9,10 +9,10 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from yuki.admin.config_specs_asr import asr_config_specs
 from yuki.admin.config_specs_future import future_config_specs
+from yuki.admin.config_specs_global import global_config_specs
 from yuki.admin.config_specs_hot import hot_config_specs
 from yuki.admin.config_specs_planner_plugins import planner_plugin_config_specs
 from yuki.admin.config_specs_protected import protected_config_specs
-from yuki.admin.config_specs_restart import restart_config_specs
 from yuki.admin.config_specs_social import social_config_specs
 from yuki.admin.config_specs_tooling import tooling_config_specs
 from yuki.admin.models import ConfigSpec, ConfigValue
@@ -25,15 +25,15 @@ _DECLARATIONS: tuple[type[BaseModel], ...] = (Settings, *DomainSettings.__subcla
 
 # What each category is about, for the one-line directory of ``config list``.
 CATEGORY_NAMES = {
-    "agent": "子任务、历史与工具结果",
+    "agent": "工作接纳、子任务、历史与工具结果",
     "app": "服务地址和端口",
     "asr": "语音识别",
     "automation": "定时任务",
     "context": "上下文和压缩",
-    "conversation": "主动说话和接话",
+    "conversation": "聊天、主动说话和接话",
     "database": "数据库",
     "diagnostics": "执行记录和模型错误",
-    "global": "模型并发",
+    "global": "模型并发和默认时区",
     "groups": "启动默认群",
     "memory": "记忆",
     "plugins": "插件系统",
@@ -55,7 +55,7 @@ def _registered_specs() -> tuple[ConfigSpec, ...]:
         *hot_config_specs(),
         *planner_plugin_config_specs(),
         *future_config_specs(),
-        *restart_config_specs(),
+        *global_config_specs(),
         *asr_config_specs(),
         *social_config_specs(),
         *tooling_config_specs(),

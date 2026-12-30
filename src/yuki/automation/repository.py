@@ -10,7 +10,7 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, false, func, or_, select, true, update
+from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -496,14 +496,13 @@ class AutomationRepository:
         worker_id: str,
         now: datetime,
         lease_seconds: int,
-        enabled: bool = True,
+        enabled: bool | Callable[[], bool] = True,
         clock: Callable[[], datetime] | None = None,
     ) -> AsyncIterator[AutomationRecord]:
         timestamp = stored_utc(now)
 
         def due_at(current: datetime) -> Any:
             return and_(
-                true() if enabled else false(),
                 AutomationModel.status == AutomationStatus.ACTIVE.value,
                 AutomationModel.next_run_at.is_not(None),
                 AutomationModel.next_run_at <= current,
@@ -523,8 +522,11 @@ class AutomationRepository:
                 .exists(),
             )
 
+        def accepting() -> bool:
+            return enabled() if callable(enabled) else enabled
+
         after: tuple[datetime, int] | None = None
-        while True:
+        while accepting():
             async with self._database.read_session() as session:
                 page = (
                     await session.execute(
@@ -554,6 +556,9 @@ class AutomationRepository:
             after = page[-1].next_run_at, page[-1].id
             candidate_ids = [candidate.id for candidate in page]
             async with self._database.immediate_session() as session:
+                # Once a batch commits, deliver every granted lease even if polling changes.
+                if not accepting():
+                    return
                 claimed_at = stored_utc(clock() if clock is not None else datetime.now(UTC))
                 rows = (
                     await session.scalars(

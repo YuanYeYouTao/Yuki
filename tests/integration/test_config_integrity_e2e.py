@@ -14,13 +14,13 @@ R1  ``config set vision.enabled true`` without a complete vision connection is s
 R2  ``config unset vision.base_url`` while vision.enabled=true is saved removes what the
     next startup needs;
 R3  ``config rollback`` of the change that created vision.base_url does the same;
-R4  a valid restart override (global.llm_concurrency) is refused, or is not active after
-    the restart;
+R4  a live concurrency update is refused, or is not active now and after restart;
 R5  an override already stored (the environment changed after the save) fails startup
     with a message that does not name that override, names overrides valid on their own,
     or echoes a configured value;
 R6  the check inside the SQLite writer rereads the SOUL file (file I/O in the writer): a
-    temporarily missing SOUL file fails an unrelated restart override write.
+    temporarily missing SOUL file fails an unrelated override write.
+R7  removing an activated startup override is not shown as pending.
 
 #780 one constraint declaration
 C1  admin refuses a value the environment accepts (reply.hard_max_messages 25);
@@ -72,7 +72,7 @@ from yuki.services.policies import CommandName
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "config-integrity-e2e.json"
-EXPECTED = ("C1", "C2", "C3", "R1", "R2", "R3", "R4", "R5", "R6", "S1", "S2")
+EXPECTED = ("C1", "C2", "C3", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "S1", "S2")
 RESULTS: dict[str, Any] = {}
 VISION_URL = "https://vision.invalid/v1"
 VALIDATION_ERROR = "操作未完成：validation_error"
@@ -107,14 +107,17 @@ def _settings(database, tmp_path: Path, **overrides: Any) -> Settings:
     return Settings(_env_file=None, **{**settings.model_dump(), **overrides})
 
 
-async def _start(database, settings: Settings) -> tuple[ApplicationContainer, Bot]:
-    app = ApplicationContainer(settings, database=database)
+async def _start(
+    database, settings: Settings, *, paired: bool = False
+) -> tuple[ApplicationContainer, Bot]:
+    app = await ApplicationContainer.create(settings)
     async with database.immediate_session() as session:
         presence = await ensure_presence(session, "8000")
         space = await ensure_space(session, "2001")
-        await ensure_canonical_conversation(
-            session, kind="space", primary_scope_key="bot:8000:group:2001", space_id=space
-        )
+        if not paired:
+            await ensure_canonical_conversation(
+                session, kind="space", primary_scope_key="bot:8000:group:2001", space_id=space
+            )
     bot = Bot("8000")
     app.gateway_registry.connect(bot, provider_id="snowluma", presence_id=presence)
     await app.route_monitor.on_connection_change()
@@ -161,9 +164,13 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
         assert _outcome(await _admin(app, bot, f"config set vision.base_url {VISION_URL}")) == (
             "saved_pending_restart"
         )
-        assert _outcome(await _admin(app, bot, "config set vision.enabled true")) == (
-            "saved_pending_restart"
-        )
+        # A pending URL cannot be used by the current process.
+        assert _outcome(await _admin(app, bot, "config set vision.enabled true")) == "refused"
+        await app.close()
+        await app.database.close()
+        app, bot = await _start(database, with_key, paired=True)
+        assert _outcome(await _admin(app, bot, "config set vision.enabled true")) == "saved"
+        assert app.settings.vision_enabled
         r2 = await _admin(app, bot, "config unset vision.base_url")
         assert r2.startswith(VALIDATION_ERROR) and "VISION_BASE_URL" in r2
         assert (await _stored(database))["vision.base_url"] == VISION_URL
@@ -178,7 +185,8 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
         r3 = await _admin(app, bot, f"config rollback {base_url_change}")
         assert r3.startswith(VALIDATION_ERROR) and "VISION_BASE_URL" in r3
         r4 = await _admin(app, bot, "config set global.llm_concurrency 8")
-        assert _outcome(r4) == "saved_pending_restart"
+        assert _outcome(r4) == "saved"
+        assert app.settings.global_llm_concurrency == 8
         stored = await _stored(database)
         assert stored == {
             "vision.base_url": VISION_URL,
@@ -187,6 +195,7 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
         }
     finally:
         await app.close()
+        await app.database.close()
     RESULTS["R1"] = {"reply": _outcome(r1), "stored": r1_stored}
     RESULTS["R2"] = {"reply": _outcome(r2), "vision.base_url_kept": True}
     RESULTS["R3"] = {"reply": _outcome(r3), "vision.base_url_kept": True}
@@ -198,6 +207,7 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
         assert active.vision_base_url == VISION_URL
     finally:
         await restarted.close()
+        await restarted.database.close()
     RESULTS["R4"] = {"reply": _outcome(r4), "active_after_restart": {"global_llm_concurrency": 8}}
 
     without_key = _settings(database, tmp_path)
@@ -219,7 +229,8 @@ async def test_restart_override_check_does_not_reread_the_soul_file(database, tm
         reply = await _admin(app, bot, "config set global.llm_concurrency 6")
     finally:
         await app.close()
-    assert _outcome(reply) == "saved_pending_restart"
+        await app.database.close()
+    assert _outcome(reply) == "saved"
     assert (await _stored(database))["global.llm_concurrency"] == 6
     RESULTS["R6"] = {"reply": _outcome(reply)}
 
@@ -279,6 +290,7 @@ async def test_admin_accepts_exactly_what_the_environment_accepts(database, tmp_
                     disagreements.append(f"{spec.key}={value} admin={result.success}")
     finally:
         await app.close()
+        await app.database.close()
     assert disagreements == []
     assert checked > 500
     RESULTS["C3"] = {"disagreements": disagreements, "probes_checked": checked}
@@ -396,3 +408,32 @@ def test_setup_rewrite_keeps_semantic_route_and_concurrent_saves(tmp_path, monke
             "request_model"
         ],
     }
+
+
+async def test_unset_activated_restart_field_reports_environment(database, tmp_path):
+    """Removing an activated startup override must stay pending until the next startup."""
+    base = _settings(database, tmp_path, plugin_system_enabled=False)
+    app, bot = await _start(database, base)
+    try:
+        await _admin(app, bot, "config set plugins.enabled true")
+    finally:
+        await app.close()
+        await app.database.close()
+    app, bot = await _start(database, base, paired=True)
+    try:
+        assert app.settings.plugin_system_enabled
+        result = await _admin(app, bot, "config unset plugins.enabled")
+        assert await app.runtime_config.pending_restart_entries() == ("plugins.enabled",)
+        assert "重启" in result and app.settings.plugin_system_enabled
+        assert not await _stored(database)
+    finally:
+        await app.close()
+        await app.database.close()
+    app = await ApplicationContainer.create(base)
+    try:
+        assert not app.settings.plugin_system_enabled
+        assert not await app.runtime_config.pending_restart_entries()
+        RESULTS["R7"] = {"pending": True, "reverted": True}
+    finally:
+        await app.close()
+        await app.database.close()

@@ -188,10 +188,12 @@ class PluginManager:
         background_task_limit: int = 4,
         failure_disable_threshold: int = 3,
     ) -> None:
-        if start_timeout_seconds <= 0 or stop_timeout_seconds <= 0:
-            raise ValueError("plugin lifecycle timeouts must be positive")
-        if background_task_limit <= 0 or failure_disable_threshold <= 0:
-            raise ValueError("plugin lifecycle limits must be positive")
+        self.configure_limits(
+            start_timeout_seconds=start_timeout_seconds,
+            stop_timeout_seconds=stop_timeout_seconds,
+            background_task_limit=background_task_limit,
+            failure_disable_threshold=failure_disable_threshold,
+        )
         self._enabled = enabled
         self._discovery = discovery
         self._installations = installations
@@ -202,15 +204,28 @@ class PluginManager:
         self._on_activated = on_activated
         self._on_deactivated = on_deactivated
         self._audit = audit
-        self._start_timeout = start_timeout_seconds
-        self._stop_timeout = stop_timeout_seconds
-        self._background_task_limit = background_task_limit
-        self._failure_disable_threshold = failure_disable_threshold
         self._available: dict[str, _AvailablePlugin] = {}
         self._definitions: dict[str, _PluginDefinition] = {}
         self._running: dict[str, _ManagedPlugin] = {}
         self._active = False
         self._lock = asyncio.Lock()
+
+    def configure_limits(
+        self,
+        *,
+        start_timeout_seconds: float,
+        stop_timeout_seconds: float,
+        background_task_limit: int,
+        failure_disable_threshold: int,
+    ) -> None:
+        if start_timeout_seconds <= 0 or stop_timeout_seconds <= 0:
+            raise ValueError("plugin lifecycle timeouts must be positive")
+        if background_task_limit <= 0 or failure_disable_threshold <= 0:
+            raise ValueError("plugin lifecycle limits must be positive")
+        self._start_timeout = start_timeout_seconds
+        self._stop_timeout = stop_timeout_seconds
+        self._background_task_limit = background_task_limit
+        self._failure_disable_threshold = failure_disable_threshold
 
     @property
     def system_enabled(self) -> bool:

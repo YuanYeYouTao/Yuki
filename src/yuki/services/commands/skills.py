@@ -121,7 +121,6 @@ class SkillCommands:
         self._executor = executor
         self._store = store
         self._directory = directory
-        self._timezone = settings.memory_dream_timezone
         self._settings = settings
         self._config = config
         self._secrets = secrets
@@ -203,7 +202,7 @@ class SkillCommands:
         return found
 
     def _day(self, value: datetime) -> str:
-        return local_datetime(value, self._timezone).date().isoformat()
+        return local_datetime(value, self._settings.memory_dream_timezone).date().isoformat()
 
     async def _list(self, caller: Caller, argument: str) -> str:
         words = argument.casefold().split()
