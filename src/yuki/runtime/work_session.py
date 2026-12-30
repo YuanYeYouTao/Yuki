@@ -498,10 +498,8 @@ class WorkSession:
         # admission is checked again on the actual next dispatch.
         selected_media = tuple(
             message
-            for message in self.transcript.portable_entries()
-            if isinstance(message, ChatMessage)
-            and is_tool_media_observation(message)
-            and message.images
+            for message in self.transcript.checkpoint_images()
+            if is_tool_media_observation(message)
             and all(image.source in {"history", "workspace", "tool"} for image in message.images)
         )
         self.transcript = initial

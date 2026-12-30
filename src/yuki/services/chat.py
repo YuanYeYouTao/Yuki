@@ -1141,7 +1141,7 @@ class ChatService:
                     runtime=runtime,
                 ),
                 current_work_control.get(),
-                recovery_contract=await self.runtime.main_turns.recovery_contract(runtime),
+                recovery_contract=partial(self.runtime.main_turns.recovery_contract, runtime),
             )
         # The trigger is sent and frozen in its pure event form; prepared quotes,
         # attachment indexes and voice material ride after it, like an interjection.
@@ -1427,7 +1427,7 @@ class ChatService:
                     runtime=runtime,
                 ),
                 current_work_control.get(),
-                recovery_contract=await self.runtime.main_turns.recovery_contract(runtime),
+                recovery_contract=partial(self.runtime.main_turns.recovery_contract, runtime),
             )
             composition = await self.runtime.main_turns.compose(
                 inbound=None,
@@ -1541,7 +1541,7 @@ class ChatService:
                     external_trigger=trigger,
                 ),
                 current_work_control.get(),
-                recovery_contract=await self.runtime.main_turns.recovery_contract(runtime),
+                recovery_contract=partial(self.runtime.main_turns.recovery_contract, runtime),
             )
             composition = await self.runtime.main_turns.compose(
                 inbound=None,

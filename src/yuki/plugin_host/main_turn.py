@@ -450,7 +450,7 @@ async def _execute_plugin_main_turn(  # noqa: C901, PLR0912
                         runtime=runtime.runtime_config,
                     ),
                     current_work_control.get(),
-                    recovery_contract=await main.recovery_contract(runtime.runtime_config),
+                    recovery_contract=partial(main.recovery_contract, runtime.runtime_config),
                 )
             except WorkInputsPreparing:
                 active = cast("WorkControl", current_work_control.get())

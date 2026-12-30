@@ -15,6 +15,7 @@
 
 ## 2026-12
 
+- [12-30 首响与规模优化任务书](2026-12/scale-paths.md) · [执行、对照和复审记录](experiments/scale-2026-12-30/)
 - [12-29 首响与工具调度任务书](2026-12/speed-plan.md) · [并行](2026-12/speed-tools-study.md) · [上下文](2026-12/speed-context-study.md) · [独立搜索](2026-12/speed-search-study.md) · [群语音](2026-12/speed-voice-study.md) · [图片](2026-12/speed-media-study.md) · [多人对照](experiments/first-reply-2026-12-29/) · [检索对照](experiments/speed-search-2026-12-29/)
 
 - [12-29 主对话显式结束本轮任务书与复审](2026-12/send-end-turn.md)

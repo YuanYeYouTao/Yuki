@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Set
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
@@ -111,7 +111,7 @@ class MainAgentBackend(AgentToolBackend):
         self._catalog: UnifiedToolCatalog | None = None
         self._provider_registry: ToolProviderRegistry | None = None
         self._capability_runtime: TurnCapabilityRuntime | None = None
-        self._callable_tool_names: set[str] = set()
+        self._callable_tool_names: Set[str] = frozenset()
         self._response_sequence = 0
 
     def record_failure_usage(self, *, tool_calls: int, model_requests: int) -> None:
@@ -125,7 +125,7 @@ class MainAgentBackend(AgentToolBackend):
         if self._capability_runtime is not None:
             return
         contract = cast("MainAgentContract", self._service.runtime.runner.main_contract)
-        await contract.definitions()
+        await contract.freeze()
         capability_runtime = self._install_capability_runtime()
         self._catalog = capability_runtime.authorized_catalog
 
@@ -163,13 +163,13 @@ class MainAgentBackend(AgentToolBackend):
         """Refresh execution policy without constructing discarded declarations."""
         del runtime
         if self._runtime.tools_closed:
-            self._callable_tool_names = set()
+            self._callable_tool_names = frozenset()
             return
         capability_runtime = self._ensure_capability_runtime()
         session = self._memory()
         if session is not None:
             capability_runtime.sync_memory_view(session.capability_view())
-        self._callable_tool_names = set(capability_runtime.callable_capability_ids())
+        self._callable_tool_names = capability_runtime.callable_capability_ids()
 
     def _ensure_capability_runtime(self) -> TurnCapabilityRuntime:
         if self._capability_runtime is not None:
@@ -314,9 +314,7 @@ class MainAgentBackend(AgentToolBackend):
         descriptor = entry.descriptor if entry is not None else None
         if descriptor is None or descriptor.binding is None:
             contract = self._service.runtime.runner.main_contract
-            if contract is not None and any(
-                tool.name == name for tool in await contract.definitions()
-            ):
+            if contract is not None and await contract.declares(name):
                 return _refused_result(name, "capability_not_allowed")
             return _refused_result(name, "unknown_capability")
         binding = descriptor.binding

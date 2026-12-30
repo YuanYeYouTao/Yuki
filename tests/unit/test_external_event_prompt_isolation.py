@@ -126,7 +126,6 @@ def _snapshot(current, recent=(), **checkpoint):
     return _HistoryPromptWindow(
         recent=rows,
         source=source,
-        references=references,
         current_event=current,
         read_version=ConversationReadVersion(
             current.scope,
@@ -134,9 +133,9 @@ def _snapshot(current, recent=(), **checkpoint):
             1,
             checkpoint.get("starts_after_event_id", 0),
             0,
-            references.event_ids,
+            references,
         ),
-        raw_tail_end_event_id=source.raw_tail(through),
+        raw_tail_end_event_id=references.tail,
         **checkpoint,
     )
 

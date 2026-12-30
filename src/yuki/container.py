@@ -1140,7 +1140,7 @@ class ApplicationContainer:
 
     async def _freeze_main_manifest(self) -> None:
         # Finish plugin registration before queued background turns can freeze a partial catalog.
-        await self.main_agent_contract.definitions()
+        await self.main_agent_contract.freeze()
 
     async def _publish_started(self) -> None:
         await publish_notification(

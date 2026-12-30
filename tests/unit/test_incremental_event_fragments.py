@@ -1,4 +1,4 @@
-"""Original public bytes survive shared chunks, indexed references and dense groups."""
+"""Original public bytes survive shared chunks, captures and dense groups."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from tests.unit.test_history_time_projection import _event
 
 from yuki.conversation.frozen_fragments import FrozenFragments
 from yuki.conversation.projections import ProjectionConflict
+from yuki.conversation.prompt_history import PromptHistorySource
 from yuki.domain.messages import ChatMessage
-from yuki.event_prompt import ChatEventPromptRenderer, EventPromptIndex, prompt_origin_class
+from yuki.event_prompt import ChatEventPromptRenderer, prompt_origin_class
 from yuki.time.formatting import local_datetime, stored_utc
 
 
@@ -95,7 +96,6 @@ def test_reference_capture_excludes_later_events_and_rendering_ignores_it():
         _event(2, at), sender_user_id="1002", sender_group_card="原名", bot_user_id="old-bot"
     )
     later = replace(old, id=8, sender_group_card="之后的名")
-    foreign = replace(old, id=4, canonical_conversation_id="foreign", sender_group_card="别处")
     quoted = replace(
         _event(5, at),
         reply_to_event_id=old.id,
@@ -105,22 +105,22 @@ def test_reference_capture_excludes_later_events_and_rendering_ignores_it():
             {"type": "mention", "data": {"display_name": "原名", "account_id": "original-account"}},
         ),
     )
-    owner = EventPromptIndex((foreign, old, quoted))
-    captured = owner.capture(through_event_id=5)
+    owner = PromptHistorySource(
+        (), projection=None, self_name="Yuki", timezone="Asia/Shanghai", after_event_id=0
+    )
+    owner.extend((old, quoted), through_event_id=5)
+    captured = owner.capture(through_event_id=10)
+    earlier = owner.capture(through_event_id=3)
     renderer = ChatEventPromptRenderer(self_name="Yuki")
     original = renderer.render_reference_event(quoted)
     # The reply names only the target ID; the target's name never enters the line.
     assert "|回复:#2|" in original and "原名/person" not in original
     assert "@原名 @Yuki" in original
-    owner.extend((later, replace(old, id=3, sender_group_card="晚补旧洞")))
-    assert renderer.render_reference_event(quoted) == original
-    assert captured.get(3) is None and captured.get(8) is None
-    assert set(captured.event_ids) == {2, 4, 5}
-    assert len(captured.event_ids) == 3
-    overlay = owner.capture(
-        through_event_id=5, extra_events=(replace(old, id=3, sender_group_card="晚补旧洞"),)
-    )
-    assert set(overlay.event_ids) == {2, 3, 4, 5}
+    owner.extend((later,), through_event_id=8)
+    assert tuple(captured) == (2, 5) and len(captured) == 2
+    assert 2 in captured and 3 not in captured and 8 not in captured
+    assert tuple(earlier) == (2,) and 5 not in earlier
+    assert tuple(owner.capture(10)) == (2, 5, 8)
     assert renderer.render_reference_event(quoted) == original
 
 

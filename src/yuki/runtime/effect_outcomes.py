@@ -238,6 +238,11 @@ def execution_evidence(  # noqa: C901, PLR0912
     return {
         "tool": tool,
         **(
+            {"target_revision": body["target_revision"]}
+            if outcome.provider_id == "work_control" and "target_revision" in body
+            else {}
+        ),
+        **(
             {"end_turn": True}
             if tool == "send"
             and isinstance(args, dict)

@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, literal, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -358,40 +358,39 @@ def prepare_canonical_person_observation(
 
     async def bind(active: AsyncSession) -> Callable[[], None]:
         person, root = aliased(CanonicalPersonModel), aliased(CanonicalPersonModel)
-        found = (
-            await active.execute(
-                select(
-                    IdentityBindingModel,
-                    root,
-                    CanonicalSpaceModel,
-                    SpaceBindingModel,
-                    MembershipModel,
+        query = (
+            select(IdentityBindingModel, root)
+            .join(person, person.id == IdentityBindingModel.person_id)
+            .join(root, root.id == func.coalesce(person.merged_into_person_id, person.id))
+            .where(IdentityBindingModel.id == original_binding[0])
+            .execution_options(populate_existing=True)
+        )
+        if original_space is None:
+            observation = query.add_columns(literal(None), literal(None), literal(None))
+        else:
+            observation = (
+                query.add_columns(CanonicalSpaceModel, SpaceBindingModel, MembershipModel)
+                .join(CanonicalSpaceModel, CanonicalSpaceModel.id == original_space)
+                .outerjoin(
+                    SpaceBindingModel, SpaceBindingModel.id == literal(original_space_binding)
                 )
-                .join(person, person.id == IdentityBindingModel.person_id)
-                .join(root, root.id == func.coalesce(person.merged_into_person_id, person.id))
-                .outerjoin(CanonicalSpaceModel, CanonicalSpaceModel.id == original_space)
-                .outerjoin(SpaceBindingModel, SpaceBindingModel.id == original_space_binding)
                 .outerjoin(
                     MembershipModel,
                     (MembershipModel.canonical_person_id == person.id)
                     & (MembershipModel.canonical_space_id == original_space),
                 )
-                .where(IdentityBindingModel.id == original_binding[0])
-                .execution_options(populate_existing=True)
             )
-        ).one_or_none()
+        found = (await active.execute(observation)).one_or_none()
         if found is None:
             raise ObservationChanged()
         binding, current, space, space_binding, membership = found
-        if (binding.id, binding.account_id, binding.person_id) != original_binding:
-            raise ObservationChanged()
-        if original_space is not None and (
-            space is None
-            or (
-                original_space_binding is not None
-                and (space_binding is None or space_binding.space_id != original_space)
-            )
+        if (
+            original_space is not None
+            and original_space_binding is not None
+            and (space_binding is None or space_binding.space_id != original_space)
         ):
+            raise ObservationChanged()
+        if (binding.id, binding.account_id, binding.person_id) != original_binding:
             raise ObservationChanged()
 
         def apply() -> None:

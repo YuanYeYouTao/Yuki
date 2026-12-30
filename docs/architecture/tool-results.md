@@ -103,8 +103,9 @@ search 按匹配对象计数，get 字符串／text 按字符计数；实际整�
 工具结果图像（截图、`view_file`、插件媒体、`read_result` 读回的图）不进入结果 JSON，
 由 `ToolExecutionResult.images` 交给 Runner，回执配对后按调用顺序追加一条 `role=user` 的
 Host 观察：`[Host 工具媒体观察：call_id=…；media_artifact_handle=…；…]`（工作区图写
-`path=`／`artifact_id=`，历史图写 `event_id=…，attachment=…`）。同一调用的同一组像素只观察一次
-（恢复时已配对的回合不重复追加）；之后的调用重读同一像素是新观察。
+`path=`／`artifact_id=`，历史图写 `event_id=…，attachment=…`）。同一条已付回复内按原调用号核对已追加的观察，部分配对后补齐缺项。
+同批的不同调用各有自己的观察。后续回复重读同一文件，即使调用号和像素都相同，也按新调用观察。
+[Responses 的原生结果冲突规则](model-providers.md)仍按协议执行。
 
 **归档**：`ToolResultBudgeter` 把成功结果中所有没有 `tool_handle`、来源不是 `workspace`／
 `history` 的图像归档为私有工具产物，与 Provider 无关；模型在结果里看到 `media_artifact_handle`，
@@ -120,8 +121,9 @@ Host 观察：`[Host 工具媒体观察：call_id=…；media_artifact_handle=�
 Provider 前缀缓存从最旧一处改动重新开始，所以不逐张替换。最近一次模型回答之后新取得的图像
 模型还没看过，只受完整上限约束，不为凑到一半而放掉。被替换的观察保留原文字（含 call_id
 与句柄或路径），去掉像素，追加一句“这条观察的图像未随本次请求发送……用 read_result 重读或用
-view_file 重看”；本次激活记住放掉了哪些（call_id 加像素），从原始像素重建请求的方言也不会
-让它们回来。Claude 在一次请求超过 20 张图时拒绝单边大于 3000 像素的图，因此
+view_file 重看”；本次激活按链与原转写位置记住已替换的观察。首部消息、原生载荷与末次检查点后的
+增量均指回原条目。摘要请求截取较早前缀时，载荷里的观察回到增量，仍沿用原来的替换与撤权结果。
+重建时旧图保持文字，新读取不受旧位置的替换影响。Claude 在一次请求超过 20 张图时拒绝单边大于 3000 像素的图，因此
 `anthropic_messages` 最多 20 张。不调用付费压缩。入站图像（current／reply）从不替换，它们单独超限时
 请求准入仍报 `media_request_budget_exceeded`。请求准入 `_check_request_media_budget` 统计替换后
 实际发送的全部图像（含续写载荷中的）；只复核实际携带的图像来源，被替换的旧工作区图不再复核。
@@ -133,8 +135,8 @@ view_file 重看”；本次激活记住放掉了哪些（call_id 加像素）�
 Manager 暂不可达时（`MediaSourceUnavailable` 按图列出原因），只把这些观察改为文字（保留
 原观察文字，追加“来源已变化、删除或当前无法核验（原因）……需要现在的文件时重新 view_file”），
 记在本轮状态里并重组请求，不计入帧/字节上限，之后的请求保持同一文字。仍通过复核的观察
-照常携带。失败的不是旧观察（入站固定输入、本批刚取得名额之后才发现的）时照原样拒绝，
-不替换、不重试；已发出的请求与转写不改写。
+照常携带。固定输入核验失败、已准入请求在 HTTP 重试时发现来源失效，均保留原失败，
+不得通过替换图片重新派发。已发出的请求与转写不改写。
 
 **续写**：四种方言都由 Host 重放自己保存的续写载荷，没有 provider 侧持有的历史——Responses
 `store: false` 且不发 `previous_response_id`，`input = [*inputs, *continuation_items]`；Chat
@@ -142,7 +144,8 @@ Completions（带 reasoning_details 等时）、Claude Messages、Gemini 的续�
 工具媒体观察一经发出就并入载荷，之后每次请求都重发，因此替换同时改写本次请求所带载荷中的
 图像部分（Chat Completions `image_url`、Claude `image`、Gemini `inlineData`、Responses
 `input_image`，各换成本方言的文字部分），计数也包括载荷中的图像。只改发出的请求：转写中原
-`ChatMessage` 保留像素。后续沿实际发送的载荷续写时，已替换的观察保持文字。
+`ChatMessage` 保留像素。私有检查点按实际已发的首部、续写载荷和未发增量保存，
+换链直接取这三处仍携带的工具观察。已替换的观察在冷恢复后保持文字，不再从原转写带回旧图。
 若仅发生媒体替换，共同前缀最多复用到首处变化，真实缓存命中看上游 usage。容量估算按媒体计，不按 base64 字符计。
 
 普通文件内容由终端读取、搜索与过滤，八项通用工作区工具已退出新声明与执行。媒体用 `view_file` 交给原模型；文件用统一 `send(file={path|artifact_id})` 内部固化并交付（图片默认按聊天图片，`as_file=true` 按文件）。实际快照 ID 与逐步发送状态沿原回执进入效果证据，不以原参数缺少 ID 漏记交付。普通终端文件不附加 CAS、分页文本协议或经验文件配额。

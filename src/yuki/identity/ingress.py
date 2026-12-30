@@ -741,14 +741,13 @@ async def resolve_canonical_reply(  # noqa: C901
 
 
 async def _same_platform_yuki_accounts(session: AsyncSession, platform: str) -> frozenset[str]:
-    rows = list(
-        await session.scalars(
-            select(PresenceModel).where(
-                PresenceModel.platform == platform, PresenceModel.enabled.is_(True)
-            )
-        )
+    ids = await session.scalars(
+        select(AccountModel.external_account_id)
+        .select_from(PresenceModel)
+        .join(AccountModel, AccountModel.id == PresenceModel.account_id)
+        .where(PresenceModel.enabled, AccountModel.platform == platform)
     )
-    return frozenset(item.external_account_id for item in rows)
+    return frozenset(ids)
 
 
 async def _author_for(

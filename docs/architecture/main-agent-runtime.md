@@ -42,6 +42,7 @@ Main 恢复同样登记活动。SELF 自省沿原 best-effort 后台名额退让
 运行状态用 `state_scope=current_activation` 区分本轮激活与持久 Work 生命周期。
 `no_active_work` 只表示本轮没有激活的 Work，不表示过去未接纳工作或工具失败。
 没有当前 Work 时，`recent_work` 保留本人（或同一 SELF 场景）在当前 Conversation 与 generation 最近有目标的 Work 的真实 ID、状态和目标短线索。用户消息和本人定时发生互相可见，插件、委托与执行边界来源仍分开。
+读取按当前同人关系展开原人物 ID，逐个查其实际存在的来源范围（包括旧的空来源）。每个范围先核对本代、其余权限范围与子任务可见性，再按更新时间、原 ID 降序取首项，最后合并。SELF 与缺失人物仍按原字段匹配。两次选择共用一个读取快照。
 若最新执行没有目标，另列 `recent_execution`，含其原 ID 和状态。没有目标的执行用 `request` 附上触发它的原消息摘录，让新的一轮看得出它在办哪件事；原文只在原会话或本人私聊里给。前者可以缺席。只给最新执行附 `recent_steps`，最多
 8 条原回执事实（tool、ok/pending/uncertain、status、run_id、error_code、artifacts、
 delivered），不含调用参数原文。这用于识别已有工作与已发生的效果，避免重复创建或重做；
@@ -325,6 +326,8 @@ wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 que
 主任务需要本人补充或别人答复时，先用 `send` 交付问题，再用 `wait` 的 `question_event_id` 指定已送达问题的内部事件 ID。
 `wait(for=[{"message": true}])` 用于观察会话下一条消息。子任务用 `message_task(ask=true, text=问题)` 通过父子通信提问并等待父任务回答（状态 waiting_parent），无需再单独提问。
 恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，没有未读的子项结果就不再购买模型确认完成；没有持久响应的丢进程请求不自动重购，明确的恢复要求才沿新链继续。真实输入和目标修改沿原边界接续。
+准备上下文时按当前 Work 选择原协议。没有 Work 时跳过恢复合同计算，单独核对部署合同仍可按原声明计算。
+已有 Work 在首项调用前保存完整响应与待配对清单，即使首项是 `get_tasks`。新 Work 在接纳时一并发布这份清单，纯查询不创建 Work。控制调用依次观察 revision，业务分段和中断恢复沿用原清单，配齐后再推进检查点。
 已有 Work 的控制调用使用原 InvocationService 的 T1/T2/T3 保存调用与回执，不扣业务工具预算。原响应中明确未派发的尾部沿原调用键接续；已派发未知调用、旧未执行终结回执不因升级取得重派资格。合同变更在合法新链应用，旧已付请求、公共历史和固定前缀原件保持不变。
 
 Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（例外见本节末），
@@ -966,8 +969,8 @@ failed/completed 后代保持原状态，它们的 refs 随根 Work 的工作者
 failed 根连同整棵树的 journal、效果、输入、媒体与 refs 保留到 resume 或放弃，与没有子任务的 failed 根一致）；原失败码保留在
 `runtime_work_recovery.failure_json`。`manage_task` 对非当前目标做 cancel/fail/resume 时，如果本次激活已经用
 `get_tasks(id)` 读到它是 failed，普通 Work、子任务、委派记录和中性前台 resume 都以读到的 revision 核对，期间被其他入口改动则返回
-`version_conflict`，不写入任何内容（委派记录的 cancel 在结束记录的写事务里核对，resume 在派发前的重开写事务里核对）；记录只在调用成功或重新读取时结束，冲突后不重新读取的重试仍会冲突；
-没有读过则以调用时的当前 revision 执行。对所属[外部委派](../../src/yuki/external_agents/subtasks.py)，
+`version_conflict`，不写入任何内容（委派记录的 cancel 在结束记录的写事务里核对，resume 在派发前的重开写事务里核对）。记录只在操作成功或重新读取成功时结束，冲突后不重新读取的重试仍会冲突。消息分页等详情读取失败时保留上一次成功读取的版本。
+同一已付响应在配对前中断时，按原顺序从控制工具的 T3 回执恢复其读取和解除记录。旧激活的读取仅适用于这份未配对响应，新激活里的实际重读按新事实处理。没有读过或旧回执没有记录该观察时不猜版本，以调用时的当前 revision 执行。对所属[外部委派](../../src/yuki/external_agents/subtasks.py)，
 带新要求的 resume 可按原会话接续 completed 或 failed。要放弃 failed 的恢复，先 cancel，交还会话再 release。
 直接 release 仍处于 failed 的委派会在派发前被拒绝。范围外的超管放弃权限仅允许 failed → cancelled。
 看门狗只在协议存储达到告警线或出现容量挂起时，在存储事实里列出持有字节最多的 5 个 failed Work（只含内部 ID、

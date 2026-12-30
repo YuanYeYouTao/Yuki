@@ -15,20 +15,24 @@ from sqlalchemy import (
     and_,
     case,
     func,
+    literal,
     literal_column,
     or_,
     select,
     tuple_,
     union,
 )
+from sqlalchemy.sql.elements import UnaryExpression
+from sqlalchemy.sql.operators import custom_op
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
-from yuki.identity.person_identity import person_root_id, same_person_condition
+from yuki.identity.person_identity import person_root_id, same_person_condition, same_person_ids
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import historical_evidence
 from yuki.runtime.subagent_schema import children, current_result, result_revision
 from yuki.runtime.work_query_schema import (
+    NAMED_GOAL,
     source_scope_column,
     user_request_root,
     work_statuses,
@@ -122,8 +126,13 @@ class WorkQueries:
         from yuki.runtime.worker_progress import read_progress
 
         local = (
-            self._query(lease, source, local=True, include_workers=True)
-            .with_only_columns(work.c.id, work.c.parent_work_id)
+            self._scoped(
+                select(work.c.id, work.c.parent_work_id),
+                lease,
+                source,
+                local=True,
+                include_workers=True,
+            )
             .join(children, children.c.work_id == work.c.id)
             .where(
                 work.c.id.in_(ids),
@@ -141,11 +150,9 @@ class WorkQueries:
         The revision is the one each result was really published at, not a watermark a
         restore moved without a new result.
         """
-        local = (
-            self._query(lease, source, local=True, include_workers=True)
-            .with_only_columns(work.c.id)
-            .where(work.c.id.in_(page))
-        )
+        local = self._scoped(
+            select(work.c.id), lease, source, local=True, include_workers=True
+        ).where(work.c.id.in_(page))
         native = self.native_access(source).where(work.c.id.in_(page))
         return (
             select(children.c.work_id, result_revision)
@@ -180,7 +187,6 @@ class WorkQueries:
         *,
         local: bool = False,
         include_workers: bool = False,
-        scope_fields: tuple[str, ...] = SOURCE_SCOPE_FIELDS,
     ) -> Select[Any]:
         creator = source_scope_column("actor_user_id")
         person = func.json_extract(work.c.source_json, literal_column("'$.actor_person_id'"))
@@ -219,6 +225,20 @@ class WorkQueries:
                 CanonicalPersonModel.id == person_root_id(person),
             )
         )
+        return WorkQueries._scoped(
+            query, lease, source, local=local, include_workers=include_workers
+        )
+
+    @staticmethod
+    def _scoped(
+        query: Select[Any],
+        lease: WorkLease,
+        source: WorkSource,
+        *,
+        local: bool,
+        include_workers: bool = False,
+        scope_fields: tuple[str, ...] = SOURCE_SCOPE_FIELDS,
+    ) -> Select[Any]:
         # Directory metadata uses the same read scope for Main and children.
         # Mutation callers request local=True and retain source/tree authority.
         if local:
@@ -279,9 +299,9 @@ class WorkQueries:
                         query_scope="work",
                     )
                     authorized = await session.scalar(
-                        self._query(lease, source, local=True, include_workers=True)
-                        .with_only_columns(work.c.id)
-                        .where(work.c.id == work_id)
+                        self._scoped(
+                            select(work.c.id), lease, source, local=True, include_workers=True
+                        ).where(work.c.id == work_id)
                     )
                     if authorized is None:
                         result.update(
@@ -384,21 +404,6 @@ class WorkQueries:
                 result["wait"] = waiting
         return result
 
-    def _prompt_query(
-        self,
-        lease: WorkLease,
-        source: WorkSource,
-        scope_fields: tuple[str, ...] = SOURCE_SCOPE_FIELDS,
-    ) -> Select[Any]:
-        """Read a bounded directory excerpt, never a replacement for the goal."""
-        query = self._query(lease, source, local=True, scope_fields=scope_fields)
-        return query.with_only_columns(
-            work.c.id.label("work_id"),
-            func.substr(work.c.goal, 1, PROMPT_GOAL_CHARACTERS).label("goal_excerpt"),
-            (func.length(work.c.goal) <= PROMPT_GOAL_CHARACTERS).label("goal_complete"),
-            work.c.state,
-        )
-
     async def handling(
         self,
         session: AsyncSession,
@@ -425,7 +430,7 @@ class WorkQueries:
         ).subquery()
         # Everyone in a private chat serves its one counterpart. In a group,
         # another member's steps stay with the reads that member's Work allows.
-        own = self._query(lease, source, local=True).with_only_columns(work.c.id)
+        own = self._scoped(select(work.c.id), lease, source, local=True)
         private = self._private(lease)
         rows = await session.execute(
             select(
@@ -526,6 +531,39 @@ class WorkQueries:
             for step in steps
         ]
 
+    @staticmethod
+    def _recent_ranges(lease: WorkLease, source: WorkSource) -> Any:
+        """Walk distinct index prefixes, including NULL, without listing origins."""
+        actor = source.actor_person_id
+        ids = (same_person_ids(actor) if actor else select(literal(actor).label("id"))).cte()
+        origin = source_scope_column("origin")
+        owner = source_scope_column("actor_person_id")
+
+        def next_origin(identity: Any, after: Any = None) -> Any:
+            query = (
+                select(func.min(origin))
+                .select_from(work)
+                .where(
+                    work.c.conversation_id == lease.conversation_id,
+                    work.c.generation == lease.generation,
+                    owner.is_(identity),
+                )
+            )
+            if after is not None:
+                query = query.where(origin > after)
+            return query.correlate_except(work).scalar_subquery()
+
+        # Unary + drops the Person column's TEXT affinity without converting
+        # values. Otherwise SQLite cannot seek the JSON expression index.
+        key: UnaryExpression[Any] = UnaryExpression(ids.c.id, operator=custom_op("+"))
+        ranges = select(key.label("actor"), next_origin(key).label("origin")).cte(recursive=True)
+        # MIN returns NULL once at the end, also visiting old missing origins.
+        return ranges.union_all(
+            select(ranges.c.actor, next_origin(ranges.c.actor, ranges.c.origin)).where(
+                ranges.c.origin.is_not(None)
+            )
+        )
+
     async def recent(
         self, session: AsyncSession, lease: WorkLease, source: WorkSource
     ) -> dict[str, Any]:
@@ -534,22 +572,51 @@ class WorkQueries:
         Keep a single bounded page of steps, always on its real owner. If the
         newest execution has no goal, also show the last actual goal by ID.
         """
-        query = self._prompt_query(
-            lease, source, tuple(key for key in SOURCE_SCOPE_FIELDS if key != "origin")
-        )
-        columns = query.selected_columns
-        query = query.with_only_columns(
-            columns.work_id, columns.goal_excerpt, columns.goal_complete, columns.state
+        ranges = self._recent_ranges(lease, source)
+        order = work.c.updated.desc(), work.c.id.desc()
+        # Keep all scope and subtree checks inside each seek, before LIMIT.
+        candidates = (
+            self._scoped(
+                select(work.c.id),
+                lease,
+                source,
+                local=True,
+                # The original IDs of this person and each actual origin are
+                # already the driving keys. No second root lookup per Work.
+                scope_fields=tuple(
+                    key for key in SOURCE_SCOPE_FIELDS if key not in ("origin", "actor_person_id")
+                ),
+            )
+            .where(
+                source_scope_column("actor_person_id").is_(ranges.c.actor),
+                source_scope_column("origin").is_(ranges.c.origin),
+            )
+            .order_by(*order)
+            .limit(1)
+            .correlate(ranges)
         )
 
-        latest = query.order_by(work.c.updated.desc(), work.c.id.desc()).limit(1)
-        row = (await session.execute(latest)).mappings().first()
+        def latest(query: Select[Any]) -> Select[Any]:
+            winners = select(query.scalar_subquery()).select_from(ranges)
+            return (
+                select(
+                    work.c.id.label("work_id"),
+                    func.substr(work.c.goal, 1, PROMPT_GOAL_CHARACTERS).label("goal_excerpt"),
+                    (func.length(work.c.goal) <= PROMPT_GOAL_CHARACTERS).label("goal_complete"),
+                    work.c.state,
+                )
+                .where(work.c.id.in_(winners))
+                .order_by(*order)
+                .limit(1)
+            )
+
+        row = (await session.execute(latest(candidates))).mappings().first()
         if row is None:
             return {}
         named = (
             row
             if row["goal_excerpt"]
-            else (await session.execute(latest.where(work.c.goal != ""))).mappings().first()
+            else (await session.execute(latest(candidates.where(NAMED_GOAL)))).mappings().first()
         )
         execution = {"work_id": row["work_id"], "state": row["state"]}
         if row is not named:

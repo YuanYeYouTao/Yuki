@@ -65,6 +65,23 @@ def current_person_enabled_condition(value: Any) -> ColumnElement[bool]:
     )
 
 
+def same_person_ids(person_id: str) -> Select[tuple[str]]:
+    """Indexed inverse of same_person_condition, including prior original IDs."""
+    person = CanonicalPersonModel
+    root = (
+        select(func.coalesce(person.merged_into_person_id, person.id))
+        .where(person.id == person_id)
+        .correlate(None)
+        .scalar_subquery()
+    )
+    return select(person.id).where(
+        or_(
+            and_(person.id == root, person.merged_into_person_id.is_(None)),
+            person.merged_into_person_id == root,
+        )
+    )
+
+
 def person_family_condition(column: Any, person_id: Any) -> ColumnElement[bool]:
     person = aliased(CanonicalPersonModel)
     root = person_root_id(person_id)

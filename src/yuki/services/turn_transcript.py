@@ -19,15 +19,20 @@ from uuid import uuid4
 
 from yuki.capabilities.media import result_images
 from yuki.domain.messages import (
-    ChatImage,
     ChatMessage,
+    ChatRequest,
     FunctionCallOutput,
     ProviderContinuation,
     ToolCall,
     ToolFunction,
 )
 from yuki.llm.base import LLMInvalidRequestError
-from yuki.llm.request_media import is_tool_media_observation, tool_media_observation
+from yuki.llm.request_media import (
+    MediaReplay,
+    is_tool_media_observation,
+    replay_slots,
+    tool_media_observation,
+)
 
 
 class DispatchOrigin(StrEnum):
@@ -176,6 +181,16 @@ class TurnTranscript:
         # Only accept appends checkpoints. Keep offsets, never a second copy of
         # provider state, so each result can find its representation in O(1).
         self._checkpoints: list[int] = []
+        # Native checkpoints carry pixels but no Host provenance. Index their
+        # original entries by wire position; only the uncoalesced tail grows.
+        self._media_positions: dict[int, int] = {}
+        # Resumed Host media may precede the first paid response. These
+        # messages are inputs, never part of its tool-result pairing.
+        self._initial_end = len(messages)
+        # The provider continuation starts *after* messages. Its private
+        # checkpoint must keep that paid prefix too, including any text-only
+        # replacements. Reference the immutable request, never edit entries.
+        self._sent_prefix: tuple[ChatMessage, ...] = ()
 
     def finalize_initial(
         self,
@@ -192,6 +207,7 @@ class TurnTranscript:
         self._layout_current_inputs = current_inputs
         self._layout_fork = fork
         self._entries[:] = initial_order(public, host, current_inputs, fork)
+        self._initial_end = len(self._entries)
 
     @property
     def continuation(self) -> ProviderContinuation | None:
@@ -214,6 +230,12 @@ class TurnTranscript:
         result._checkpoints = self._checkpoints[
             : bisect_left(self._checkpoints, len(result._entries))
         ]
+        result._media_positions = {
+            wire: entry
+            for wire, entry in self._media_positions.items()
+            if entry < len(result._entries)
+        }
+        result._initial_end = min(self._initial_end, len(result._entries))
         result._layout_fork = self._layout_fork
         result._layout_public_initial = self._layout_public_initial
         result._layout_host_initial = self._layout_host_initial
@@ -226,13 +248,62 @@ class TurnTranscript:
             item for item in self._entries if isinstance(item, (ChatMessage, FunctionCallOutput))
         )
 
-    def accept(self, continuation: ProviderContinuation) -> None:
+    def checkpoint_images(self) -> Iterator[ChatMessage]:
+        """The same selected inputs, native slots and unpaid tail on warm and cold rebase."""
+        request = self.request(checkpoint=True)
+        yield from (message for message in request.messages if message.images)
+        if request.continuation is not None and self._media_positions:
+            for wire, _ in replay_slots(request.continuation):
+                if wire in self._media_positions:
+                    yield cast(ChatMessage, self._entries[self._media_positions[wire]])
+        yield from (item for item in request.items if isinstance(item, ChatMessage) and item.images)
+
+    @property
+    def replay_media(self) -> MediaReplay:
+        return MediaReplay(
+            self._media_positions,
+            self._checkpoints[-1] + 1 if self._checkpoints else 0,
+            lambda entry: cast(ChatMessage, self._entries[entry]),
+        )
+
+    def accept(
+        self,
+        continuation: ProviderContinuation | None,
+        *,
+        sent_request: ChatRequest | None = None,
+        restored: dict[int, ChatMessage] | None = None,
+    ) -> None:
+        if sent_request is not None:
+            self._sent_prefix = sent_request.messages
+        if continuation is None:
+            return
         previous = self.continuation
         if previous is not None and (previous.protocol, previous.profile_id) != (
             continuation.protocol,
             continuation.profile_id,
         ):
             raise LLMInvalidRequestError("continuation contract changed within a turn")
+        if previous is None:
+            self._initial_end = len(self._entries)
+        if restored:
+            for index, message in restored.items():
+                self._media_positions[index] = len(self._entries)
+                self._entries.append(message)
+        if previous is not None and isinstance(previous.payload, tuple):
+            offset = self._checkpoints[-1] + 1
+            delta = (
+                sent_request.continuation_items
+                if sent_request is not None
+                else self._entries[offset:]
+            )
+            sources = [
+                i
+                for i, item in enumerate(delta, offset)
+                if isinstance(item, ChatMessage) and item.images
+            ]
+            if sources:
+                positions = (i for i, _ in replay_slots(continuation, len(previous.payload)))
+                self._media_positions.update(zip(positions, sources, strict=True))
         self._entries.append(deepcopy(continuation))
         self._checkpoints.append(len(self._entries) - 1)
 
@@ -251,39 +322,38 @@ class TurnTranscript:
         re-reads the same pixels is a new observation.
         """
 
-        observed: list[ChatMessage] | None = None
-        seen: set[ChatImage] = set()
+        observed: set[ChatMessage] | None = None
+        seen: set[str] = set()
         for call_id, result in results:
-            images = tuple(image for image in result_images(result) if image not in seen)
-            if not images:
+            images = result_images(result)
+            if not images or call_id in seen:
                 continue
+            seen.add(call_id)
             if observed is None:
-                observed = [
-                    entry
-                    for entry in self._entries
-                    if isinstance(entry, ChatMessage) and is_tool_media_observation(entry)
-                ]
+                observed = set()
+                for index in range(len(self._entries) - 1, self._initial_end - 1, -1):
+                    entry = self._entries[index]
+                    if isinstance(entry, ProviderContinuation) or (
+                        isinstance(entry, ChatMessage) and entry.role == "assistant"
+                    ):
+                        break
+                    if isinstance(entry, ChatMessage) and is_tool_media_observation(entry):
+                        observed.add(entry)
+            # The complete receipt owns its call ID. The display separator
+            # is also a legal character in an ID, so never parse it back.
             observation = tool_media_observation(call_id, images)
-            if observation in observed:
+            if observed and observation in observed:
                 continue
-            seen.update(images)
             self.append(observation)
 
-    def request(self) -> TranscriptRequest:
+    def request(self, *, checkpoint: bool = False) -> TranscriptRequest:
         checkpoints = self._checkpoints
-        if not checkpoints:
-            return TranscriptRequest(
-                messages=tuple(item for item in self._entries if isinstance(item, ChatMessage)),
-                continuation=None,
-                items=(),
-                layout_public_initial=self._layout_public_initial,
-                layout_fork=self._layout_fork,
-                layout_host_initial=self._layout_host_initial,
-                layout_current_inputs=self._layout_current_inputs,
-            )
+        prefix = self._sent_prefix if checkpoint else ()
+        end = self._initial_end if checkpoints else len(self._entries)
         return TranscriptRequest(
-            messages=tuple(
-                item for item in self._entries[: checkpoints[0]] if isinstance(item, ChatMessage)
+            messages=prefix
+            + tuple(
+                item for item in self._entries[len(prefix) : end] if isinstance(item, ChatMessage)
             ),
             layout_public_initial=self._layout_public_initial,
             layout_fork=self._layout_fork,
@@ -294,5 +364,7 @@ class TurnTranscript:
                 item
                 for item in self._entries[checkpoints[-1] + 1 :]
                 if isinstance(item, (ChatMessage, FunctionCallOutput))
-            ),
+            )
+            if checkpoints
+            else (),
         )

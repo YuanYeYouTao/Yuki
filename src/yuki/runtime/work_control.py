@@ -1298,15 +1298,10 @@ class WorkControl:
                 result = await message_task(self, args, call_key)
             else:
                 raise ValueError("unknown_work_control")
-            payload = control_result_payload(result)
-            # The receipt evidence reads ``status`` as an execution status; a
-            # lifecycle state is not one. Starting a subtask is a finished call; the
-            # subtask's own state is read from the subtask itself.
-            typed = {"state" if key == "status" else key: value for key, value in result.items()}
             return ToolExecutionResult(
                 ok=True,
-                data=typed,
-                view=payload,
+                data=self._control_facts(name, args, result),
+                view=control_result_payload(result),
                 tool_name=name,
                 provider_id="work_control",
             )
@@ -1445,6 +1440,39 @@ class WorkControl:
                     native["result"] = result
             return row, native
 
+    def _control_facts(
+        self, name: str, args: dict[str, Any], result: dict[str, Any]
+    ) -> dict[str, Any]:
+        # A lifecycle state is distinct from the execution status of this call.
+        typed = {"state" if key == "status" else key: value for key, value in result.items()}
+        if name in {"get_tasks", "manage_task"} and (target := args.get("id")):
+            # A successful write or a new non-failed read can also end a prior observation.
+            typed["target_revision"] = {
+                "id": target,
+                "revision": self.observed_revisions.get(target),
+            }
+        return typed
+
+    def observe_target_revision(self, identity: str, revision: int | None) -> None:
+        if revision is None:
+            self.observed_revisions.pop(identity, None)
+        else:
+            self.observed_revisions[identity] = revision
+
+    def observe_pending_result(
+        self, fact: dict[str, Any], restored_reads: set[str], *, reused: bool, paired: bool
+    ) -> None:
+        """Keep inherited reads for this decision, fresh reads for the activation."""
+        if observation := fact.get("target_revision"):
+            target = observation["id"]
+            if reused:
+                self.observe_target_revision(target, observation["revision"])
+                restored_reads.add(target)
+            elif fact["tool"] in READ_ONLY_CONTROLS:
+                restored_reads.discard(target)
+        if not paired:
+            self.observe_evidence(fact)
+
     async def _task_detail(
         self, queries: WorkQueries, identity: str, args: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1465,10 +1493,6 @@ class WorkControl:
             )
         if row is None:
             raise ValueError("work_not_found_or_not_authorized")
-        if row["state"] == "failed":
-            self.observed_revisions[identity] = row["revision"]
-        else:
-            self.observed_revisions.pop(identity, None)
         view = task_view(row)
         if not native and row["parent_work_id"] is not None:
             async with self.repository.database.read_session() as reader:
@@ -1482,8 +1506,8 @@ class WorkControl:
                 )
             view.update(_messages_view(reports.get(identity, {}), identity, messages))
         if messages or native:
-            return view | _messages_view(native, identity, messages)
-        if not row["parent_work_id"]:
+            view.update(_messages_view(native, identity, messages))
+        elif not row["parent_work_id"]:
             view.update(await self._destinations(identity))
             if args.get("native_usage"):
                 from yuki.external_agents.model_usage import root_usage
@@ -1498,6 +1522,10 @@ class WorkControl:
             result = await subtask_result(self, identity)
             if result is not None:
                 view["result"] = result
+        # Only a successful detail read replaces the last observed revision.
+        self.observe_target_revision(
+            identity, row["revision"] if row["state"] == "failed" else None
+        )
         return view
 
     async def _get_tasks(self, args: dict[str, Any]) -> dict[str, Any]:

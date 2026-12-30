@@ -12,8 +12,7 @@ from yuki.persistence.repository_records import EventRecord
 if TYPE_CHECKING:
     from yuki.conversation.frozen_fragments import FrozenFragments
     from yuki.conversation.projections import ProjectionSnapshot
-    from yuki.conversation.prompt_history import PromptHistorySource
-    from yuki.event_prompt import EventPromptReferences
+    from yuki.conversation.prompt_history import CapturedEventIds, PromptHistorySource
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +40,7 @@ class ConversationPromptSnapshot:
     prompt_source_revision: int
     projection: ProjectionSnapshot | None = None
     source: PromptHistorySource | None = None
-    references: EventPromptReferences | None = None
+    source_ids: CapturedEventIds | None = None
     current_event: EventRecord | None = None
     frozen_prefix: FrozenFragments | None = None
 

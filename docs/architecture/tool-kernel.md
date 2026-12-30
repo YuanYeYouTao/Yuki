@@ -7,9 +7,12 @@ Tool Kernel 分开管理工具目录、固定声明与执行授权。主 Agent �
 ## 声明与目录
 
 `ToolProvider` 提供 `CapabilityDescriptor`，其中的 `ToolBinding` 连接实际实现。
-`UnifiedToolCatalog` 负责目录，`MainAgentContract.definitions()` 在部署初始化时收集
+`UnifiedToolCatalog` 在每份目录中按模型名建立只读索引，直接构造的有序条目仍取首个匹配。注册表构建目录时拒绝重复的模型名或规范名。投影剔除合成条目时只索引留下的条目。
+名称查找不携带授权。执行处仍按当前角色、来源和 grants 核验。
+`MainAgentContract.freeze()` 在部署初始化时收集
 主工具注册表与已批准插件，加入工作控制、子任务和 short_state，
 按名称排序并冻结完整名称、说明和参数 schema。重名声明直接报错。
+后端准备执行目录时复用已编译的 schema。`definitions()` 在取用声明时返回参数隔离的副本。
 使用工具的各入口共用一份声明与 revision。平台、App/ACP、SELF、插件和工作者的真实
 actor、Conversation、设备来源及委托在执行处核验，不为选择声明查询入口或建立个人工具副本。
 

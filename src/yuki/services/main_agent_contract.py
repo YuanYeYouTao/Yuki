@@ -52,9 +52,20 @@ class MainAgentContract:
 
     async def definitions(self) -> tuple[ChatTool, ...]:
         """The frozen contract the Provider declares and every executor checks."""
+        await self.freeze()
+        assert self._tools is not None
+        return deepcopy(self._tools)
+
+    async def declares(self, name: str) -> bool:
+        """A quarantined schema remains declared, even though it cannot execute."""
+        await self.freeze()
+        return name in self.schema_view.validators or name in self.schema_view.quarantined
+
+    async def freeze(self) -> None:
+        """Initialize the deployment once, without exporting mutable parameter mappings."""
         async with self._lock:
             if self._tools is not None:
-                return deepcopy(self._tools)
+                return
             # No event/person/group can affect declaration. This runtime is NEVER used to execute.
             config = await self.chat._runtime_config.snapshot()
             declaration = ToolRuntime(
@@ -137,7 +148,6 @@ class MainAgentContract:
             logging.getLogger(__name__).info(
                 "main_agent_manifest_frozen tools=%d revision=%s", len(self._tools), self.revision
             )
-            return deepcopy(self._tools)
 
     def plugin_binding_current(self, name: str) -> bool:
         expected = self.plugin_contracts.get(name)
