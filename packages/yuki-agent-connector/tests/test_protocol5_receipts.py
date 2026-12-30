@@ -91,11 +91,10 @@ def receipts(journal: Journal, key: str) -> list[dict[str, Any]]:
     ]
 
 
-def test_hello_declares_protocol_five_and_connector_0_9_0(journal: Journal) -> None:
-    assert __version__ == "0.10.14"
-    assert PROTOCOL_VERSION == 5
+def test_hello_advertises_installed_connector_and_protocol(journal: Journal) -> None:
     hello = Connector(Config("ws://localhost/", "device", "token"), journal).hello()
-    assert hello["protocol_version"] == 5
+    assert hello["protocol_version"] == PROTOCOL_VERSION == 5
+    assert hello["device_capabilities"]["version"] == __version__
 
 
 @pytest.mark.asyncio

@@ -388,6 +388,12 @@ Yuki 的请求不是只追加的：每轮的状态会变，Work 醒来时材料�
 - 分段依据是 `ChatMessage.chat_span`：本轮组装的消息里，哪一段是以后会重复的那句话。它是和 `cache_breakpoint`
   同类的提示，不参与比较，存在日志的消息旁边；旧版本读到会忽略。其他连接不读它，请求字节不变。
 
+### 官方用量和本机 Codex
+
+Yuki 的独立登录只沿 [Sign in with ChatGPT 公开接口](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)使用，不能把此令牌转给 ChatGPT backend-api 或其他程序。该接口未公开此连接的剩余限额窗口。`model plan` 回显本地统计与[官方用量页](https://chatgpt.com/settings/usage)。[上游用量拒绝](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)也可能只针对某个应用，不能由此推算整份订阅的余量或重置时间。
+
+本人私聊的 [`agent limits`](../operations/local-agent-connector.zh-CN.md#查询本机-codex-额度) 查询所选本机 Codex 独立登录的窗口。它不参与本地周上限、备用链选择或 Yuki 的用量估算。
+
 ### 每周用量上限
 
 OpenAI 不提供剩余额度和重置时间，所以上限按 Yuki 自己的 `model_invocations` 计算：同一账户下所有

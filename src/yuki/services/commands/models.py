@@ -15,6 +15,7 @@ from yuki.model_runtime.models import (
     ModelCapability,
     ModelTask,
 )
+from yuki.model_runtime.oauth_accounts import USAGE_URL
 from yuki.model_runtime.plan_usage import plan_usage
 from yuki.model_runtime.profiles import ModelProfileCatalog, fallback_problem
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -214,7 +215,10 @@ class ModelCommands:
                 }
             )
         accounts.extend({"account": label, "status": status} for label, status in logins.items())
-        return {"accounts": accounts, "note": "按本地用量记录估算，实际额度以服务商为准。"}
+        return {
+            "accounts": accounts,
+            "note": f"按 Yuki 本地记录估算，重置时间为本地统计周期。官方额度见 {USAGE_URL}",
+        }
 
     async def delete_impact(self, caller: Caller, action: str, argument: str) -> Confirmable:
         parts = argument.split()

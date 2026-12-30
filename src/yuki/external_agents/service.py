@@ -577,6 +577,21 @@ class ExternalAgentService:
             "device_online": device_online,
         }
 
+    async def rate_limits(self, identity: str, actor: str, request_id: str) -> dict[str, Any]:
+        """Read the owner's selected native account, never a borrowed instance."""
+        instance = await self.repository.instance(identity, actor)
+        connection = await self._connection(instance)
+        if "rate_limits" not in connection.declared.get(instance.local_id, frozenset()):
+            return {"error": "not_declared"}
+        return await connection.request(
+            {
+                "type": "command",
+                "id": request_id,
+                "action": "rate_limits",
+                "instance_id": instance.local_id,
+            }
+        )
+
     async def _list(
         self, args: dict[str, Any], request_id: str, actor: str, use: GrantUse | None = None
     ) -> dict[str, Any]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -15,6 +16,7 @@ from yuki.client_api.works import work_access
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.tool_actor import ToolActor
 from yuki.external_agents.sharing import AgentShares
+from yuki.external_agents.transport import DeviceOffline
 from yuki.identity.authority import person_is_superuser
 from yuki.persistence.models import AdminOperationEventModel as Audit
 from yuki.runtime.origin import TurnOrigin
@@ -66,6 +68,44 @@ def manager_result(result: dict[str, Any]) -> dict[str, Any]:
     if result.get("error"):
         raise CommandRefused(str(result["error"]), "环境没有完成请求，请用 environment 查看状态。")
     return result
+
+
+def _limit_window(item: dict[str, int], zone: tzinfo) -> str:
+    duration = ""
+    if minutes := item.get("windowDurationMins"):
+        hours, rest = divmod(minutes, 60)
+        days, part = divmod(hours, 24)
+        duration = f" {minutes} 分钟" if rest else f" {hours} 小时" if part else f" {days} 天"
+    # Codex rounds usage to integer percent. A reported limit has its own field.
+    used = item.get("usedPercent")
+    remaining = f"{100 - used}%" if used is not None and 0 <= used <= 100 else "未知"
+    reset = "未知"
+    if "resetsAt" in item:
+        try:
+            reset = datetime.fromtimestamp(item["resetsAt"], zone).isoformat()
+        except (ValueError, OverflowError, OSError):
+            pass  # Unix i64 outside the platform's date range.
+    return f"{duration} · 剩余 {remaining} · 重置 {reset}"
+
+
+def _limit_report(instance: str, result: dict[str, Any], zone: tzinfo) -> str:
+    fetched = datetime.fromtimestamp(result["fetched_at"], zone)
+    lines = [f"Codex 实例 {instance} · 获取于 {fetched.isoformat(timespec='seconds')}"]
+    lines.append(
+        "仅反映本机 Codex，百分比取整。"
+        "Yuki 的订阅用量见 /ai admin model plan 的本地统计和官方链接。"
+    )
+    if (allowed := result.get("ordinary_allowed")) is not None:
+        lines.append("普通用量可用" if allowed else "普通用量不可用")
+    for bucket, facts in (result["buckets"] or {"Codex": {}}).items():
+        if reached := facts.get("reached"):
+            lines.append(f"{bucket} · 服务端报告已达限制（{reached}）")
+        for field, title in (("primary", "主窗口"), ("secondary", "次窗口")):
+            if field in facts:
+                lines.append(f"{bucket} · {title}{_limit_window(facts[field], zone)}")
+        if not facts:
+            lines.append(f"{bucket} 未提供额度窗口，余量未知。")
+    return "\n".join(lines)
 
 
 def audit_ref(caller: Caller) -> ControlAuditRef:
@@ -204,6 +244,8 @@ class RuntimeCommands:
     async def agent(self, caller: Caller, action: str, argument: str) -> str:
         person = caller.person.principal_id.text
         service = self.app.external_agents
+        if action == "limits":
+            return await self._limits(caller, argument)
         own = await service.catalog(person)
         shared = await AgentShares(service).catalog(person)
         lines = []
@@ -222,8 +264,31 @@ class RuntimeCommands:
                 extra = f"系统 {info.get('platform', '未知')}，连接器 {info.get('version', '未知')}"
             else:
                 extra = "模型 " + ("、".join(row.get("models", ())) or "未报告")
+                if device is not None:
+                    extra += f" · 实例 {row['id']}"
             lines.append(f"{label} · {online} · {extra}")
         return "\n".join(lines) or "没有找到自己的电脑或获授权的 Agent。"
+
+    async def _limits(self, caller: Caller, argument: str) -> str:
+        if len(argument.split()) != 1:
+            raise UsageProblem("先用 agent 查看自己的实例编号。")
+        try:
+            result = await self.app.external_agents.rate_limits(
+                argument, caller.person.principal_id.text, request_id(caller)
+            )
+        except DeviceOffline as exc:
+            raise CommandRefused("device_offline", "电脑离线或实例不可用，未查到额度。") from exc
+        except ValueError as exc:
+            raise CommandRefused("not_found", "没有找到本人的这个实例。") from exc
+        if result.get("error") == "not_declared":
+            raise CommandRefused("not_declared", "实例未声明额度查询。使用 Codex 请先更新连接器。")
+        if result.get("error") == "unsupported":
+            raise CommandRefused("unsupported", "当前 Codex 或所选连接不支持额度查询。")
+        if result.get("error") == "refused":
+            raise CommandRefused("refused", "Codex 拒绝额度查询，请核对本机 ChatGPT 登录和配置。")
+        if "buckets" not in result:
+            raise CommandRefused("query_failed", "额度查询失败，请检查本机登录和连接。")
+        return _limit_report(argument, result, self.app.management_facts.zone)
 
     async def delegation(self, caller: Caller, action: str, argument: str) -> str:
         person = caller.person.principal_id.text

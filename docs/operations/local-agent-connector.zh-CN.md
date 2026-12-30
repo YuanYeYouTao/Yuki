@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.14`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.15`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -59,7 +59,7 @@ journal 按原 `device_id` 归属。新版本沿原初始化路径识别属于�
 安装本次构建的独立 wheel；正式包是否已发布应查发行回执，不把源码版本当成公开发行：
 
 ```sh
-python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.14-py3-none-any.whl
+python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.15-py3-none-any.whl
 yuki-agent-connector --version
 ```
 
@@ -142,6 +142,14 @@ Desktop 可以先登记原生安装并选择已有会话，不要求先选新项
 `status --json` 的 `protocol` 是本机 Connector 协议，`GET /agents/v1/devices` 的 `min_connector_protocol`／`connector_protocol` 是服务器接受的协议范围。本机协议低于下限时更新连接器，高于上限时更新 Bot；服务端的 `unsupported_connector_protocol` 拒绝与撤权分别诊断，不改写原操作、原会话或登录。原生实例的 `status`／`error_type` 与 OS 服务是否运行、服务器设备是否在线是不同事实，不能互相代替。
 
 真实连接和断开会发布现有的可丢弃刷新提示，Desktop 收到后重新读取目录；这个提示不是数据库回执，不增加 revision 或持久事件，也不通过定时轮询维持状态。
+
+## 查询本机 Codex 额度
+
+电脑所有者私聊发送 `/ai admin agent` 取得本人实例编号，再用 `/ai admin agent limits <实例ID>`。也可以让 Yuki 调 `yuki("agent limits <实例ID>")`。查询该实例的默认连接，不能用超管或借用权限代查。群消息、计划任务和自主唤醒都不触发查询。此处的实例编号是 Bot 目录里的编号，与本机 CLI 的 local ID 不同。
+
+既有设备协议下，连接器按实例声明只读 `rate_limits` 能力。旧连接器未声明时提示更新。连接器只在请求时向该实例原生 owner 发 [Codex app-server 的 account/rateLimits/read](https://developers.openai.com/codex/app-server/#rate-limits-chatgpt)，不创建线程、发模型请求、轮询或读登录文件。按 `rateLimitsByLimitId` 中每组主次窗口报告，旧版只返回 `rateLimits` 时读单组。连接器只回传计量组标识、窗口字段、服务端限额状态和获取时间。错误不带原文和账户资料。
+
+剩余百分比按 Codex 已取整的已用百分比折算，服务端明确返回的限额类型与普通用量是否可用另列。时间含时区。新请求重查，旧回执只反映当时读到的值。未报告、查询失败和余额为零各自展示。本机登录与 [Yuki 的 ChatGPT 订阅](../architecture/model-providers.md#官方用量和本机-codex)各自独立。
 
 ## 前台与用户服务
 

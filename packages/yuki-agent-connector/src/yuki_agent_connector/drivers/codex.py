@@ -260,12 +260,15 @@ class CodexRPC:
                 "unknown", "Native connection lost; query the original execution", uncertain=True
             ) from exc
 
-    async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         key = str(uuid4())
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.pending[key] = future
         try:
-            await self.send({"id": key, "method": method, "params": params})
+            message: dict[str, Any] = {"id": key, "method": method}
+            if params is not None:
+                message["params"] = params
+            await self.send(message)
             return await future
         finally:
             self.pending.pop(key, None)
@@ -486,10 +489,36 @@ def turn_view(turn: dict[str, Any], *, details: bool = False) -> dict[str, Any]:
     return result
 
 
+def _limit_buckets(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Project Codex's metered windows locally. Never relay the full account result."""
+    buckets = result.get("rateLimitsByLimitId")
+    if not buckets:
+        single = result.get("rateLimits")
+        if not isinstance(single, dict):
+            return {}
+        buckets = {single.get("limitId") or "codex": single}
+    limits: dict[str, dict[str, Any]] = {}
+    for bucket, snapshot in buckets.items():
+        facts: dict[str, Any] = {}
+        if isinstance(snapshot.get("rateLimitReachedType"), str):
+            facts["reached"] = snapshot["rateLimitReachedType"]
+        for name in ("primary", "secondary"):
+            window = snapshot.get(name)
+            if isinstance(window, dict):
+                facts[name] = {
+                    key: window[key]
+                    for key in ("usedPercent", "windowDurationMins", "resetsAt")
+                    if type(window.get(key)) is int
+                }
+        limits[bucket] = facts
+    return limits
+
+
 class CodexDriver:
     capabilities: ClassVar[list[str]] = [
         "list",
         "get",
+        "rate_limits",
         "watch",
         "prompt",
         "steer",
@@ -1223,6 +1252,27 @@ class CodexDriver:
         action, arguments = command["action"], command.get("arguments", {})
         session, execution = cast(str, command.get("session_id")), command.get("execution_id")
         operation = command["id"]
+        if action == "rate_limits":
+            try:
+                limits = await self.rpc.call("account/rateLimits/read")
+            except DriverError as exc:
+                # Codex uses JSON-RPC invalid request for both signed-out and API-key auth.
+                # Keep only the structured reason. Native error text can include account data.
+                error = exc.details or {}
+                if error.get("code") == -32601:
+                    return {"error": "unsupported"}
+                if error.get("code") == -32600:
+                    data = error.get("data")
+                    if isinstance(data, dict) and data.get("reason") == "usageUnavailable":
+                        return {"error": "unsupported"}
+                    return {"error": "refused"}
+                return {"error": "query_failed"}
+            allowed = limits.get("ordinaryUsageAllowed")
+            return {
+                "fetched_at": datetime.now(UTC).timestamp(),
+                "buckets": _limit_buckets(limits),
+                "ordinary_allowed": allowed if isinstance(allowed, bool) else None,
+            }
         if action == "list":
             result = await self.rpc.call(
                 "thread/list",

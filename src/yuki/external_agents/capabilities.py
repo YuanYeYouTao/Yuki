@@ -59,7 +59,8 @@ def input_refusal(
         if action == "queue":
             return ExternalAgentArgumentError("unsupported_action", _no_queue(declared))
         available = "、".join(
-            _TOOL_ACTION.get(item, item) for item in sorted(declared - {"list", "get"})
+            _TOOL_ACTION.get(item, item)
+            for item in sorted(declared - {"list", "get", "rate_limits"})
         )
         return ExternalAgentArgumentError(
             "unsupported_action",

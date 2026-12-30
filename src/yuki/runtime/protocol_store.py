@@ -45,10 +45,29 @@ GC_GRACE_SECONDS = 86400.0
 _GC_FILE_SECONDS = 0.1  # Yield after the current filesystem operation completes.
 FileIdentity = tuple[int, int, int, int, int]
 RenderingHints = tuple[bool, tuple[int, int] | None]
+StoredSnapshot = tuple[dict[str, Any], str, int]
 
 
 def _json_bytes(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    """Opaque JSON preserves key order, numeric kinds and the sign of zero."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return len(left) == len(right) and all(
+            _same_json(k, other) and _same_json(v, value)
+            for (k, v), (other, value) in zip(left.items(), right.items(), strict=True)
+        )
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(
+            _same_json(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, float):
+        return float.hex(left) == float.hex(right)
+    return bool(left == right)
 
 
 async def _finish_thread[T](call: Callable[..., T], *args: Any) -> T:
@@ -104,7 +123,8 @@ class ProtocolStore:
         self._records: WeakKeyDictionary[
             ChatMessage | FunctionCallOutput, dict[RenderingHints, tuple[str, int]]
         ] = WeakKeyDictionary()
-        self._observations: list[tuple[dict[str, Any], str, int]] = []
+        self._observations: list[StoredSnapshot] = []
+        self._continuation: list[StoredSnapshot] = []
         directory = _directories.get(database)
         if directory is None:
             directory = _directories[database] = _ProtocolDirectory()
@@ -263,6 +283,17 @@ class ProtocolStore:
             raise ValueError("work_protocol_object_corrupt")
         return content
 
+    def _reuse(self, stored: StoredSnapshot) -> None:
+        snapshot, digest, size = stored
+        self.prepared_refs.add(digest)
+        self.prepared_sizes[digest] = size
+        self._prepared_sources[digest] = partial(_json_bytes, snapshot)
+
+    async def _snapshot(self, value: dict[str, Any]) -> StoredSnapshot:
+        snapshot = deepcopy(value)
+        digest = await self.put(snapshot)
+        return snapshot, digest, self.prepared_sizes[digest]
+
     async def _observation_refs(self, values: list[dict[str, Any]]) -> list[str]:
         """Reuse only equal Host observations, never the provider's opaque transcript.
 
@@ -273,17 +304,40 @@ class ProtocolStore:
         current = []
         for index, value in enumerate(values):
             if index < len(self._observations) and self._observations[index][0] == value:
-                snapshot, digest, size = self._observations[index]
-                self.prepared_refs.add(digest)
-                self.prepared_sizes[digest] = size
-                self._prepared_sources[digest] = partial(_json_bytes, snapshot)
+                stored = self._observations[index]
+                self._reuse(stored)
             else:
-                snapshot = deepcopy(value)
-                digest = await self.put(snapshot)
-                size = self.prepared_sizes[digest]
-            current.append((snapshot, digest, size))
+                stored = await self._snapshot(value)
+            current.append(stored)
         self._observations = current
         return [digest for _, digest, _ in current]
+
+    async def _continuation_refs(self, value: dict[str, Any] | None) -> str | list[str] | None:
+        """Keep equal whole segments and write the changed suffix as one object."""
+        if not value or not isinstance(value["payload"], (list, tuple)) or not value["payload"]:
+            self._continuation.clear()
+            return await self.put(value) if value else None
+        payload = value["payload"]
+        if isinstance(payload, tuple):
+            payload = list(payload)
+        # The first segment owns the ordered wrapper, including all media
+        # sources. Later segments carry just the next contiguous payload.
+        wrapper = value
+        current = []
+        start = 0
+        for stored in self._continuation:
+            snapshot = stored[0]
+            end = start + len(snapshot["payload"])
+            if not _same_json(snapshot, {**wrapper, "payload": payload[start:end]}):
+                break
+            self._reuse(stored)
+            current.append(stored)
+            start = end
+            wrapper = {}
+        if start < len(payload):
+            current.append(await self._snapshot({**wrapper, "payload": payload[start:]}))
+        self._continuation = current
+        return current[0][1] if len(current) == 1 else [digest for _, digest, _ in current]
 
     async def manifest(
         self,
@@ -301,9 +355,7 @@ class ProtocolStore:
             else await self.put(item)
             for index, item in enumerate(transcript["items"])
         ]
-        transcript["continuation"] = (
-            await self.put(transcript["continuation"]) if transcript["continuation"] else None
-        )
+        transcript["continuation"] = await self._continuation_refs(transcript["continuation"])
         metadata = dict(payload["metadata"])
         progress = dict(metadata.get("progress", {}))
         if "model_observations" in progress:
@@ -347,8 +399,11 @@ class ProtocolStore:
             manifest["pending_ref"],
             manifest["metadata_ref"],
         }
-        if transcript["continuation"]:
-            found.add(transcript["continuation"])
+        continuation = transcript["continuation"]
+        if isinstance(continuation, list):
+            found.update(continuation)
+        elif continuation:
+            found.add(continuation)
         previous = (progress.get("context_compaction") or {}).get("previous_protocol_ref")
         if previous:
             # An unfinished compaction can still restore the chain it replaces.
@@ -358,24 +413,43 @@ class ProtocolStore:
     async def hydrate(self, manifest: dict[str, Any]) -> dict[str, Any]:
         if manifest.get("format") != "protocol_objects_v1":
             return manifest  # Existing journals migrate on their next paired save.
-        return await _finish_thread(self._hydrate, manifest)
+        payload, self._continuation = await _finish_thread(self._hydrate, manifest)
+        return payload
 
-    def _hydrate(self, manifest: dict[str, Any]) -> dict[str, Any]:
+    def _hydrate(self, manifest: dict[str, Any]) -> tuple[dict[str, Any], list[StoredSnapshot]]:
         # One manifest can contain the same file at several logical positions.
         # Keep occurrences independent and verify afresh on the next restore.
-        decoded: dict[str, Any] = {}
+        decoded: dict[str, tuple[Any, int]] = {}
 
         def read(digest: str) -> Any:
             if digest in decoded:
-                return deepcopy(decoded[digest])
-            value = json.loads(self._read_bytes(digest))
-            decoded[digest] = value
+                return deepcopy(decoded[digest][0])
+            data = self._read_bytes(digest)
+            value = json.loads(data)
+            decoded[digest] = value, len(data)
             return value
 
         transcript = dict(manifest["transcript"])
         transcript["items"] = [read(digest) for digest in transcript["items"]]
-        if transcript["continuation"]:
-            transcript["continuation"] = read(transcript["continuation"])
+        segments: list[StoredSnapshot] = []
+        continuation = transcript["continuation"]
+        if continuation is not None:
+            digests = continuation if isinstance(continuation, list) else [continuation]
+            first, *rest = map(read, digests)
+            transcript["continuation"] = first
+            parts = (first, *rest)
+            if rest:
+                transcript["continuation"] = {
+                    **first,
+                    "payload": [item for part in parts for item in part["payload"]],
+                }
+            if isinstance(first["payload"], list) and first["payload"]:
+                # Reuse the original file boundaries after a restart. Combining
+                # them could turn an unchanged prefix into an oversized object.
+                segments = [
+                    (deepcopy(part), digest, decoded[digest][1])
+                    for part, digest in zip(parts, digests, strict=True)
+                ]
         metadata = read(manifest["metadata_ref"])
         pending = read(manifest["pending_ref"])
         progress = metadata.get("progress", {})
@@ -388,7 +462,7 @@ class ProtocolStore:
             "pending": pending,
             "metadata": metadata,
             "file_media": manifest.get("file_media", []),
-        }
+        }, segments
 
     @asynccontextmanager
     async def verified_files(self) -> AsyncIterator[tuple[str, ...]]:

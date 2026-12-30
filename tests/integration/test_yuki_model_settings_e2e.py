@@ -191,6 +191,7 @@ async def test_account_schedule_rates_and_authenticated_rebinding(database, tmp_
             assert server.bodies[-1]["model"] == "new-id"
             status = await scene.admin("model plan")
             assert "active" in status and "next_plan" in status
+            assert "本地" in status and "https://chatgpt.com/settings/usage" in status
             public = await scene.admin("model plan", group=True)
             assert "next_plan" not in public and "active" not in public
             await scene.admin(bound["change"]["undo"].removeprefix("/ai admin "))

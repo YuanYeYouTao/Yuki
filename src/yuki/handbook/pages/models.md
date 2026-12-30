@@ -114,7 +114,7 @@ API 和 [ChatGPT 订阅](chatgpt-plan.md) 用同一套命令。省略配置名�
 - 用 `/ai admin model image` 查看当前画图连接和备用顺序。`/ai admin model add paint <已有API配置名> <模型ID> image_generation` 建立有独立超时的画图配置，只能用 API。用 `/ai admin model route image_generation paint` 选中它，或用 `/ai admin model route image_generation auto` 恢复自动选择。
 - `/ai admin model route search <模型配置名>` 给当前聊天模型选择联网搜索连接，写 auto 恢复自动选择。
 - `/ai admin model route embedding <模型名>` 修改已启用的向量连接使用的模型。看图和语音识别分别用 vision 和 asr，地址和密钥保持原样。重启后生效。
-- `/ai admin model plan` 查看订阅的本周用量估算和上限。管理员私聊时还会看到账户名，可用 `/ai admin model limit <账户> <额度>` 修改上限，写 none 取消上限。
+- `/ai admin model plan` 查看 Yuki 本地估算的订阅用量和每周上限。官方额度看回复里的 ChatGPT 用量页。电脑上 [Codex 的订阅额度](coding-agents.md)单独查询。管理员私聊时还会看到账户名，可用 `/ai admin model limit <账户> <额度>` 修改上限，写 none 取消上限。
 
 ## 支持哪些
 

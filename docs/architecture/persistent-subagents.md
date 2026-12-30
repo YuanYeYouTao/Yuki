@@ -243,6 +243,8 @@ Yuki 子 Work 的普通唤醒沿私有检查点追加。已配对根 Work 的普
 当前 journal 不再持有的协议对象（换链或压缩完成后的旧链、已替换的 metadata/pending）
 在下一次保存按引用差额释放；压缩前链只在压缩未完成时随 manifest 持有。
 对象单件默认 64 MiB，总登记容量默认 2 GiB，写新文件保留 64 MiB 空闲磁盘。
+[追加保存的 continuation](main-agent-runtime.md#根工作唤醒与精确恢复) 每段一个对象，
+重启后沿用仍与原件一致的文件，后缀作为一件新对象按同一政策核对。总量仍按实际登记容量计算。
 启动配置为 `WORK_PROTOCOL_OBJECT_MAX_BYTES`、`WORK_PROTOCOL_TOTAL_MAX_BYTES`、
 `WORK_PROTOCOL_DISK_RESERVE_BYTES`；
 对应 `storage.protocol_object_max_bytes`、`storage.protocol_total_max_bytes`、
