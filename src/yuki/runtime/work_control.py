@@ -2383,8 +2383,8 @@ class WorkControl:
             "note": "新目标由对应任务执行和交付。当前任务仍负责原目标。",
         }
 
-    async def runtime_state(self) -> dict[str, Any]:
-        """Append fresh scoped facts without replacing any submitted request prefix."""
+    def activation_state(self) -> dict[str, Any]:
+        """The current owner only, without a second directory read."""
         active = self.current
         state: dict[str, Any] = {
             "state": active["state"] if active else "no_active_work",
@@ -2392,9 +2392,15 @@ class WorkControl:
         }
         if active is not None:
             state.update(work_id=active["id"], goal=active["goal"])
-            if active["parent_work_id"] is not None:
-                # A subtask works from what its parent asked, not from the Conversation.
-                return state
+        return state
+
+    async def runtime_state(self) -> dict[str, Any]:
+        """Append fresh scoped facts without replacing any submitted request prefix."""
+        state = self.activation_state()
+        active = self.current
+        if active is not None and active["parent_work_id"] is not None:
+            # A subtask works from what its parent asked, not from the Conversation.
+            return state
 
         from yuki.runtime.other_works import HEADING, other_works
         from yuki.runtime.work_queries import WorkQueries

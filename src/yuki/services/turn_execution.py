@@ -113,6 +113,8 @@ class TurnState:
     provider_pause_replay: bool = False
     observed_event_ids: set[int] = field(default_factory=set)
     public_tail: dict[ChatMessage, None] = field(default_factory=dict)
+    presented_work_id: str | None = None
+    admission_update: ChatMessage | None = None
     control: WorkControl | None = None
     boundary: ContextBoundary | None = None
     definitions: tuple[ChatTool, ...] = ()
@@ -957,6 +959,7 @@ class TurnExecution:
             for message in host
         )
         state = await control.runtime_state() if control is not None else {}
+        self.state.presented_work_id = state.get("work_id")
         participation = await self._participation_context(0)
         if participation:
             state["participation"] = participation
@@ -982,6 +985,20 @@ class TurnExecution:
     ) -> _PreparedRequest | End:
         """Prepare capacity/compaction before the original request admission."""
         if not await self._finalize_initial_layout():
+            control = self.state.control
+            # Automatic admission has no tool result announcing its owner. A root
+            # resuming an unpaired batch also skipped this activation's initial layout.
+            if (
+                control is not None
+                and control.current is not None
+                and not control.lease.work_id
+                and not self.state.provider_pause_replay
+                and self.state.presented_work_id != control.current["id"]
+            ):
+                admission = control.activation_state()
+                self.state.presented_work_id = admission["work_id"]
+                self.state.admission_update = self._runtime_message(admission)
+                self.state.transcript.append(self.state.admission_update)
             participation = await self._participation_context(request_index)
             if participation:
                 self.state.transcript.append(
@@ -1235,6 +1252,10 @@ class TurnExecution:
                         call_key=lambda identity: result_facts[identity].get("effect_key"),
                     )
                 protected = list(self.state.public_tail)
+                # Execution compaction retains the initial no_active_work block.
+                # Its private correction must survive the same cut.
+                if self.state.admission_update is not None:
+                    protected.append(self.state.admission_update)
                 if active_session is not None:
                     protected.extend(
                         message
