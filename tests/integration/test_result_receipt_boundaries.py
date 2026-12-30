@@ -437,29 +437,34 @@ async def test_main_send_preview_keeps_each_real_part_identity_and_status(
                     )
                 ).all()
             )
-        expected = [
-            {
-                key: value
-                for key, value in {
-                    "status": "unknown" if part.status == "uncertain" else part.status,
-                    "event_id": part.event_id,
-                }.items()
-                if value is not None
+        expected = {
+            part.id: {
+                "status": "unknown" if part.status == "uncertain" else part.status,
+                "event_id": part.event_id,
             }
             for part in parts
-        ]
+        }
         evidence["actual_parts"] = expected
-        assert len(attempts) == len(parts) == 2
-        assert sum(part["status"] == "succeeded" for part in expected) == (
-            1 if lose_second_confirmation else 2
-        )
+        assert len(attempts) == len(parts) == len(view["parts"]) == 2
+        assert all(part.parent_operation_id == view["operation_id"] for part in parts)
+        assert [part["status"] for part in view["parts"]] == [
+            "succeeded",
+            "unknown" if lose_second_confirmation else "succeeded",
+        ]
+        assert {
+            part["operation_id"]: {"status": part["status"], "event_id": part.get("event_id")}
+            for part in view["parts"]
+        } == expected
         if lose_second_confirmation:
             assert view["ok"] is False and view["status"] == "unknown"
-            assert "operation_id" in view["message"] and "read_chat" in view["message"]
-        assert [
-            {key: part[key] for key in ("status", "event_id") if key in part}
-            for part in view["parts"]
-        ] == expected, view
+        history = await case.env.service.execute(
+            "read_chat", {"target": {"operation_id": view["operation_id"]}}, case.env.context
+        )
+        receipt = history["receipt"]
+        evidence["queried_receipt"] = receipt
+        assert receipt["operation_id"] == view["operation_id"]
+        assert receipt["receipt_status"] == view["status"]
+        assert receipt["parts"] == view["parts"]
         evidence["original_receipt"] = await _original_receipt(
             database, control, "send", observed[0]
         )
