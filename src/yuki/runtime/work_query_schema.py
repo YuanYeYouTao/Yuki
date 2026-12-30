@@ -54,14 +54,21 @@ def source_scope_column(key: str) -> Any:
     return func.json_extract(work.c.source_json, literal_column(f"'$.{key}'"))
 
 
-Index(
-    "ix_runtime_work_query_scope_updated",
+_RECENT_SCOPE = (
     work.c.conversation_id,
     work.c.generation,
     *(source_scope_column(key) for key in SOURCE_SCOPE_FIELDS),
     work.c.updated.desc(),
     work.c.id.desc(),
 )
+
+Index("ix_runtime_work_query_scope_updated", *_RECENT_SCOPE)
+
+# Without the named key, SQLite can pick the equally selective general
+# prefix (depending on creation order) and visit every newer unnamed Work.
+_HAS_GOAL = work.c.goal != literal_column("''")
+NAMED_GOAL = _HAS_GOAL == literal_column("1")
+Index("ix_runtime_work_named_scope", _HAS_GOAL, *_RECENT_SCOPE, sqlite_where=NAMED_GOAL)
 
 Index("ix_runtime_work_query_updated", work.c.updated.desc(), work.c.id.desc())
 

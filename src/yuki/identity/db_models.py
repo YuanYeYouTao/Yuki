@@ -116,6 +116,14 @@ class AccountAssignmentModel(Base):
         ),
         Index("ix_account_assignments_person", "person_id", "id"),
         Index("ix_account_assignments_history", "account_id", "started_at", "id"),
+        Index(
+            "ix_account_assignments_yuki_status",
+            "kind",
+            "status",
+            "account_id",
+            # Match the ORM discriminator used by the Presence projection.
+            sqlite_where=text("kind IN ('yuki') AND status = 'active'"),
+        ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
