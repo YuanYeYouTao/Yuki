@@ -22,6 +22,7 @@ Reproduce with pytest tests/integration/test_model_secrets_e2e.py.
 import json
 import tomllib
 
+import httpx
 import pytest
 from tests.integration.test_command_secrets_e2e import FIRST, SECOND, _artifact, _clean
 from tests.integration.test_native_video_e2e import _answers
@@ -31,6 +32,7 @@ from yuki.admin.authority.command_types import CommandOperation, bind_command_ha
 from yuki.admin.model_connections import SavedModelConnection
 from yuki.admin.model_connections import test_connection as check_connection
 from yuki.model_runtime.secrets import model_secrets_path, read_model_secrets
+from yuki.web.models import WebSearchRequest
 
 
 async def _private(scene, command, **options):
@@ -100,21 +102,60 @@ async def test_embedding_bootstrap_and_private_rotation(database, tmp_path, capl
         assert not model_secrets_path(scene.profiles).exists()
         command = f"embedding {url} mem 8 {FIRST}"
         reply = await _private(scene, command)
-        assert "已保存" in reply and "重启" in reply
+        assert "已保存" in reply and "重启" not in reply
         assert "已有" in await _private(scene, command)
-        assert "重启" in await _private(scene, f"connection embedding {SECOND}")
+        reply = await _private(scene, f"connection embedding {SECOND}")
+        assert "已保存" in reply and "重启" not in reply
         assert not scene.vendor.requests
         assert list(read_model_secrets(scene.profiles)[1].values()) == [SECOND]
-        await scene.close()
-        await scene.start()
         assert "8 维" in await scene.admin("memory embedding doctor")
         request = scene.vendor.requests[-1]
         assert request["path"].endswith("/embeddings")
         assert request["body"]["model"] == "mem"
         assert request["authorization"] == "Bearer " + SECOND
         assert json.loads(await scene.admin("model keys"))["connection"]["embedding"] == "已保存"
+        await scene.admin("config set memory.embedding_enabled false")
+        (paused,) = await scene.say("现在向量暂停了吗", ["model inventory"])
+        assert not paused["running"]["embedding"]["enabled"]
+        assert not paused["pending_restart"]
+        await scene.admin("config unset memory.embedding_enabled")
+        (restored,) = await scene.say("恢复后呢", ["model inventory"])
+        assert restored["running"]["embedding"]["enabled"]
         _clean(database, scene, caplog.text)
         _artifact("model-embedding", {"model": "mem", "dimensions": 8, "authenticated": True})
+
+
+async def test_pinned_search_keeps_credential_during_rotation(database, tmp_path, monkeypatch):
+    """A lazy search in a paid turn must use its original key, the next turn the new one."""
+    sent = []
+    original = httpx.AsyncClient.send
+
+    async def send(client, request, **kwargs):
+        if request.url.host != "api.tavily.com":
+            return await original(client, request, **kwargs)
+        sent.append(request.headers.get("authorization"))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"title": "Result", "content": "fixture", "url": "https://page.example/result"}
+                ]
+            },
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    overrides = {"web_mode": "tavily", "web_search_backend": "tavily"}
+    extra = '[search]\ntavily_api_key_env = "TEST_SEARCH_KEY"\n'
+    async with ManageScene(database, tmp_path, extra=extra, overrides=overrides) as scene:
+        search = scene.app.web_provider
+        assert "已保存" in await _private(scene, f"connection search {FIRST}")
+        with search.pin():
+            assert "已保存" in await _private(scene, f"connection search {SECOND}")
+            await search.search(WebSearchRequest("old"))
+        await search.search(WebSearchRequest("new"))
+        assert sent == [f"Bearer {FIRST}", f"Bearer {SECOND}"]
+        _artifact("search-live-keys", {"prior_turn_pinned": True, "next_turn_rotated": True})
 
 
 async def test_auxiliary_key_targets(database, tmp_path, caplog):

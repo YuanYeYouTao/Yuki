@@ -242,6 +242,7 @@ class DreamRun(_DreamModel):
     updated_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    published_at: datetime | None = None
     cancelled_at: datetime | None = None
     rolled_back_at: datetime | None = None
 
@@ -251,6 +252,7 @@ class DreamRun(_DreamModel):
         "updated_at",
         "started_at",
         "completed_at",
+        "published_at",
         "cancelled_at",
         "rolled_back_at",
         mode="after",

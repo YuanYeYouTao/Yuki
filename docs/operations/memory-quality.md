@@ -73,7 +73,7 @@ python scripts/verify_resident_check.py --database <sqlite-file> --check check.j
   `model_calls` 预算。每个群的换入、换出 fact ID 写进 `memory_resident_selected` 日志；画像写入、作废、
   放弃与清理分别记 `memory_profile_maintained`、`memory_profile_rejected`、`memory_profile_abandoned`、
   `memory_profile_cleaned`。
-- `select` 在 CLI 进程内按 bot 启动时的同一方式装配模型运行时（环境变量、模型档案与已激活的重启覆盖），
+- `select` 在 CLI 进程内按 bot 启动时的同一方式装配模型运行时（环境变量、模型档案与已生效的配置覆盖），
   不需要 bot 在跑。锁定的群先 `unlock`，没有候选时不调用模型。SELF 原则由所有者手动设置。
 - 群核心集的挑选结果只写 `memory_resident_sets`，不改事实，不产生 Dream 操作行，也不参与 Dream 回滚；失败记日志，
   该主人不变、留到下次，Dream 运行照常收尾。`DreamHealth.resident_pending_owners` 与
@@ -178,6 +178,8 @@ yuki memory profile status
 合同见[每晚的 Dream](../architecture/memory-v2.md#每晚的-dream)。一晚的请求上限是
 `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN`（默认 48），沉淀和整理共用簇名额
 `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN`（默认 48），常驻核心集、画像与经历比较另计。
+
+超级管理员可让 Yuki 用 `yuki` 工具改上限，或直接执行 `/ai admin config set memory.dream_max_model_calls_per_run 80`。下一次真实请求就按新上限和原计数检查。若原任务已经收尾，用 `/ai admin memory dream show <编号>` 查各组，按需用 `/ai admin memory dream retry <编号>` 补跑失败、过期和因预算延后的组。需要继续已取消的任务用 `resume`。增加今后增量规划的组数用 `memory.dream_max_clusters_per_run`。
 
 - `DreamHealth.undistilled_episodes`：还没沉淀过的经历数。连续几晚只增不减，说明新经历超过了当晚上限，或同一会话一直失败。
 - `DreamHealth.unreviewed_facts`：active / 争议、且没有 checkpoint 或 checkpoint 签名已变的事实数。

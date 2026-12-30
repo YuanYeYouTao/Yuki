@@ -244,5 +244,7 @@ class AdminChatCommands:
         if not argument:
             raise UsageProblem("缺少操作 ID。")
         if action != "show":
-            return await change_operation(self.operations.executor, caller, action, argument)
+            return await change_operation(
+                self.operations.executor, self.memory.service, caller, action, argument
+            )
         return await self.queries.operation(caller.person, argument)

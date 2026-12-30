@@ -118,7 +118,7 @@ ARTIFACT = ROOT / "test-results" / "yuki-manage-e2e.json"
 RESULTS: dict[str, Any] = {}
 LIMIT = "context.compact_trigger_tokens"
 PACE = "reply.hard_max_messages"
-RESTART = "global.llm_concurrency"
+RESTART = "plugins.enabled"
 SECRET = "web.tavily_api_key"
 
 
@@ -817,7 +817,9 @@ async def test_secrets_are_neither_read_nor_written(database, tmp_path, caplog):
 
 
 async def test_restart_required_is_not_called_effective(scene):
-    (changed,) = await scene.say("模型并发改成 6", [f"config set {RESTART} 6"])
+    (changed,) = await scene.say(
+        "切换插件开关", [f"config set {RESTART} {not scene.app.settings.plugin_system_enabled}"]
+    )
     assert "重启" in changed["output"] and "立即生效" not in changed["output"]
     assert (await scene.app.runtime_config.pending_restart_count()) == 1
     RESULTS["A8_restart"] = {"said": "重启后生效"}

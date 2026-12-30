@@ -11,6 +11,7 @@ import ipaddress
 import socket
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import aclosing, nullcontext
+from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import SplitResult, urljoin, urlsplit, urlunsplit
@@ -155,6 +156,21 @@ class MediaResolver:
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=0),
         )
 
+    def set_limits(self, max_download_bytes: int | None, timeout_seconds: float) -> None:
+        self._max_download_bytes = max_download_bytes
+        self._timeout_seconds = timeout_seconds
+
+    def snapshot(self) -> MediaResolver:
+        """A read uses the limits at admission and borrows the same HTTP transport."""
+        reader = copy(self)
+        reader._owns_client = False
+        return reader
+
+    def with_limits(self, max_download_bytes: int | None, timeout_seconds: float) -> MediaResolver:
+        reader = self.snapshot()
+        reader.set_limits(max_download_bytes, timeout_seconds)
+        return reader
+
     async def resolve(
         self,
         reference: MediaReference,
@@ -265,14 +281,7 @@ class MediaResolver:
         if local_source is not None:
             await media_io(read_local_media, local_source, max_download_bytes, destination)
             return
-        bounded = MediaResolver(
-            max_download_bytes=max_download_bytes,
-            timeout_seconds=self._timeout_seconds,
-            max_redirects=self._max_redirects,
-            allow_private_urls=self._allow_private_urls,
-            client=self._client,
-            host_resolver=self._host_resolver,
-        )
+        bounded = self.with_limits(max_download_bytes, self._timeout_seconds)
         source = (
             await bounded._audio_source(reference, gateway or self._gateway)
             if kind == "audio"
@@ -285,7 +294,7 @@ class MediaResolver:
         if isinstance(source, str):
             if _looks_like_http(source):
                 async with (
-                    asyncio.timeout(self._timeout_seconds)
+                    asyncio.timeout(bounded._timeout_seconds)
                     if max_download_bytes is not None
                     else nullcontext()
                 ):

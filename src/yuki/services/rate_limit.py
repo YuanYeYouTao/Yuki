@@ -36,6 +36,11 @@ class SlidingWindowRateLimiter:
         self._next_sweep = self._clock() + window_seconds
         self._lock = asyncio.Lock()
 
+    def set_limits(self, *, per_user: int, per_group: int) -> None:
+        """Preserve the current window, including usage above a lowered limit."""
+        self._per_user = per_user
+        self._per_group = per_group
+
     async def check(
         self,
         *,

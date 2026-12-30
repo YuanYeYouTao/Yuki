@@ -42,5 +42,5 @@ keywords: 提醒, 定时, 闹钟, 到点叫我, 每天, 每周, 每隔, 自动�
 ## 相关
 
 - 工具：`manage_schedule`、`get_schedules`。
-- 设置：`/ai admin config list automation`，总开关是 `automation.enabled`，改完要重启。
+- 设置：`/ai admin config list automation`，总开关是 `automation.enabled`，修改后立即唤醒调度器。关闭后暂停领取新任务，已经领到的任务会继续完成。已领取的任务沿用原来的租期。
 - 等一件正在做的事，用[任务](tasks.md)就行，不必建安排。

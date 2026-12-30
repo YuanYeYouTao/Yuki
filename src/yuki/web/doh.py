@@ -12,6 +12,7 @@ import asyncio
 import ipaddress
 import secrets
 import struct
+from collections.abc import Callable
 
 import httpx
 
@@ -72,16 +73,18 @@ def _answers(message: bytes, record: int) -> tuple[str, ...]:
 class DohResolver:
     """Resolve A and AAAA through one operator-configured DoH URL."""
 
-    def __init__(self, url: str, *, timeout_seconds: float) -> None:
+    def __init__(self, url: str, *, timeout_seconds: float | Callable[[], float]) -> None:
         self.url = url
         # The endpoint is operator configuration, reached like other Yuki HTTP
         # (standard proxies and CA settings); its answers are still validated.
-        self._client = httpx.AsyncClient(timeout=timeout_seconds, trust_env=True)
+        self._timeout = timeout_seconds
+        self._client = httpx.AsyncClient(trust_env=True)
 
     async def _lookup(self, host: str, record: int) -> tuple[str, ...]:
         response = await self._client.post(
             self.url,
             content=_query(host, record),
+            timeout=self._timeout() if callable(self._timeout) else self._timeout,
             headers={
                 "Content-Type": "application/dns-message",
                 "Accept": "application/dns-message",

@@ -59,18 +59,22 @@ class SafeHttpClient:
         client: httpx.AsyncClient | None = None,
         resolver: DnsResolver | None = None,
     ) -> None:
-        if timeout_seconds <= 0 or max_response_bytes <= 0:
-            raise ValueError("HTTP timeout and response limit must be positive")
+        self.configure_limits(
+            timeout_seconds=timeout_seconds, max_response_bytes=max_response_bytes
+        )
         self._client = client or httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=False,
             trust_env=False,
         )
         self._owns_client = client is None
-        self._max_bytes = max_response_bytes
         self._resolver = resolver or _resolve_public_addresses
+
+    def configure_limits(self, *, timeout_seconds: float, max_response_bytes: int) -> None:
+        if timeout_seconds <= 0 or max_response_bytes <= 0:
+            raise ValueError("HTTP timeout and response limit must be positive")
+        self._max_bytes = max_response_bytes
         self._timeout = httpx.Timeout(timeout_seconds)
-        self._timeout_seconds = timeout_seconds
 
     async def request(  # noqa: C901, PLR0912
         self,
@@ -82,6 +86,8 @@ class SafeHttpClient:
         body: bytes | None = None,
         authorization: str | None = None,
     ) -> PluginResult:
+        # Keep DNS, redirects, transport and body consumption on one request's limits.
+        timeout, max_bytes = self._timeout, self._max_bytes
         current = url
         normalized_method = method.strip().upper()
         if normalized_method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
@@ -95,7 +101,7 @@ class SafeHttpClient:
         caller_data_allowed = True
         for redirect_index in range(6):
             try:
-                target = await self._resolve_target(current, allowed_hosts)
+                target = await self._resolve_target(current, allowed_hosts, timeout.connect)
             except PluginPermissionError:
                 raise
             except (OSError, TimeoutError):
@@ -114,7 +120,7 @@ class SafeHttpClient:
                 request_headers["Authorization"] = authorization
             request_headers["Host"] = target.host_header
             request_headers["Connection"] = "close"
-            extensions: dict[str, object] = {"timeout": self._timeout.as_dict()}
+            extensions: dict[str, object] = {"timeout": timeout.as_dict()}
             if target.scheme == "https":
                 extensions["sni_hostname"] = target.host
             response: httpx.Response | None = None
@@ -150,7 +156,7 @@ class SafeHttpClient:
                 size = 0
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
-                    if size > self._max_bytes:
+                    if size > max_bytes:
                         return PluginResult(
                             ok=False,
                             error_code="http.response_too_large",
@@ -195,6 +201,7 @@ class SafeHttpClient:
         self,
         url: str,
         allowed_hosts: frozenset[str] | None,
+        timeout_seconds: float | None,
     ) -> _ResolvedTarget:
         try:
             parsed = urlsplit(url)
@@ -216,7 +223,7 @@ class SafeHttpClient:
         except ValueError:
             raise PluginPermissionError("plugin HTTP URL has an invalid port") from None
         port = explicit_port or (443 if parsed.scheme == "https" else 80)
-        async with asyncio.timeout(self._timeout_seconds):
+        async with asyncio.timeout(timeout_seconds):
             addresses = await self._resolver(host, port)
         try:
             parsed_addresses = tuple(ipaddress.ip_address(item) for item in addresses)

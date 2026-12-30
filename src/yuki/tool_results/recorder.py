@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, literal, or_, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -35,6 +35,9 @@ from yuki.persistence.models import (
 )
 from yuki.tool_results.redaction import redact_sensitive_data, redact_sensitive_text
 
+if TYPE_CHECKING:
+    from yuki.config import Settings
+
 
 def _redact_reflection_result(value: str) -> str:
     """Redact structured secrets before a bounded tool result can become evidence."""
@@ -55,12 +58,14 @@ class ToolReceiptRepository:
         self,
         database: Database,
         *,
+        reflection_settings: Settings | None = None,
         reflection_excerpt_characters: int = 2000,
         reflection_retention_days: int = 7,
     ) -> None:
         self._database = database
-        self._reflection_excerpt_characters = max(1, min(reflection_excerpt_characters, 8000))
-        self._reflection_retention_days = max(1, min(reflection_retention_days, 30))
+        self._reflection_settings = reflection_settings
+        self._reflection_excerpt_characters = reflection_excerpt_characters
+        self._reflection_retention_days = reflection_retention_days
 
     async def record_receipt(  # noqa: C901, PLR0912
         self,
@@ -305,6 +310,17 @@ class ToolReceiptRepository:
             )
             # Re-running only this audit from the original effect result is safe;
             # no tool dispatch is part of evidence repair.
+            settings = self._reflection_settings
+            characters = (
+                settings.memory_self_reflection_tool_receipt_characters
+                if settings is not None
+                else self._reflection_excerpt_characters
+            )
+            days = (
+                settings.memory_self_reflection_tool_receipt_retention_days
+                if settings is not None
+                else self._reflection_retention_days
+            )
             receipt.update(
                 tool_call_id=tool_call_id,
                 execution_id=execution_id,
@@ -313,11 +329,11 @@ class ToolReceiptRepository:
                 provider_id=provider_id[:128],
                 tool_name=tool_name[:255],
                 success=success,
-                result_excerpt=redacted[: self._reflection_excerpt_characters],
+                result_excerpt=redacted[:characters],
                 result_characters=len(redacted),
                 error_category=error_category[:128] if error_category else None,
                 created_at=now,
-                expires_at=now + timedelta(days=self._reflection_retention_days),
+                expires_at=now + timedelta(days=days),
             )
             table = MemoryToolReceiptModel.__table__
             statement = (

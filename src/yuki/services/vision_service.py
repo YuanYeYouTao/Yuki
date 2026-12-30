@@ -19,11 +19,13 @@ from yuki.media.resolver import MediaResolutionError, MediaResolver
 from yuki.persistence.repositories import (
     MediaAnalysisRepository,
 )
+from yuki.runtime.capacity import Capacity
 from yuki.services.image_preprocessor import (
     ImagePreprocessingError,
     ImagePreprocessor,
 )
 from yuki.services.vision_rate_limit import VisionRateLimiter
+from yuki.settings_domains import VisionSettings
 from yuki.vision.base import VisionError, VisionProvider
 from yuki.vision.models import (
     MediaReference,
@@ -79,7 +81,7 @@ class VisionService:
         self._rate_limiter = rate_limiter
         self._max_prepared_bytes = max_prepared_bytes
         self._prompt_version = prompt_version[:64]
-        self._pipeline_semaphore = asyncio.Semaphore(global_concurrency)
+        self._pipeline_semaphore = Capacity(global_concurrency)
         self._queue_max_pending = queue_max_pending
         self._queue_timeout_seconds = queue_timeout_seconds
         self._active_analyses = 0
@@ -90,6 +92,26 @@ class VisionService:
         self._idle = asyncio.Event()
         self._idle.set()
         self._closed = False
+
+    @property
+    def provider(self) -> VisionProvider:
+        return self._provider
+
+    def activate(self, settings: VisionSettings, provider: VisionProvider, version: str) -> None:
+        self._provider = provider
+        self._prompt_version = version[:64]
+        self._max_prepared_bytes = settings.vision_max_prepared_bytes
+        self._queue_max_pending = settings.vision_queue_max_pending
+        self._queue_timeout_seconds = settings.vision_queue_timeout_seconds
+        self._resolver.set_limits(
+            settings.vision_max_download_bytes, settings.vision_media_download_timeout_seconds
+        )
+        self._preprocessor.set_limits(
+            settings.vision_max_dimension,
+            settings.vision_max_pixels,
+            settings.vision_max_prepared_bytes,
+        )
+        self._pipeline_semaphore.resize(settings.vision_global_concurrency)
 
     @property
     def busy(self) -> bool:
@@ -202,10 +224,11 @@ class VisionService:
         """
 
         async with self._slot(message.conversation_id or ""):
+            provider = self._provider
             await self._allow(message, runtime)
             prepared = await prepare()
             try:
-                return await self._provider.analyze(
+                return await provider.analyze(
                     (prepared,),
                     instruction,
                     options=VisionAnalysisOptions(
@@ -302,6 +325,11 @@ class VisionService:
         if not references:
             raise VisionProcessingError("no_images", "当前消息没有可分析的图片")
 
+        # The bytes, cache identity and provider must describe the same request.
+        provider = self._provider
+        resolver = self._resolver.snapshot()
+        encoder = self._preprocessor.encoder
+        budget = self._max_prepared_bytes
         cache_mode = "question" if question else "general"
         cache_prompt_version = _cache_prompt_version(
             self._prompt_version,
@@ -322,10 +350,10 @@ class VisionService:
                 partial_failure = True
                 break
             try:
-                downloaded = await self._resolver.resolve(reference, gateway)
+                downloaded = await resolver.resolve(reference, gateway)
                 total_bytes += downloaded.byte_size
                 visual_input = await asyncio.to_thread(
-                    self._preprocessor.prepare,
+                    encoder.prepare,
                     downloaded,
                     source=reference.source,
                     summary_hint=reference.summary,
@@ -334,7 +362,7 @@ class VisionService:
                 item_prepared_bytes = sum(
                     _data_url_size(frame.data_url) for frame in visual_input.frames
                 )
-                if prepared_bytes + item_prepared_bytes > self._max_prepared_bytes:
+                if prepared_bytes + item_prepared_bytes > budget:
                     raise VisionProcessingError(
                         "prepared_too_large",
                         "本轮预处理后的图片总量超过限制",
@@ -362,6 +390,7 @@ class VisionService:
                 "图片资源暂时不可用",
             )
             self._log_result(
+                provider=provider,
                 conversation_key=conversation_key,
                 image_count=len(references),
                 total_bytes=total_bytes,
@@ -379,8 +408,8 @@ class VisionService:
             content_hash=aggregate_hash,
             analysis_mode=cache_mode,
             question_hash=question_hash,
-            provider=self.provider_name,
-            model=self.model_name,
+            provider=provider.provider_name,
+            model=provider.model_name,
             prompt_version=cache_prompt_version,
         )
         observation = _cached_observation(cached.observation_json) if cached else None
@@ -388,6 +417,7 @@ class VisionService:
             if partial_failure and not observation.partial_failure:
                 observation = observation.model_copy(update={"partial_failure": True})
             self._log_result(
+                provider=provider,
                 conversation_key=conversation_key,
                 image_count=len(prepared),
                 total_bytes=total_bytes,
@@ -404,8 +434,8 @@ class VisionService:
                 aggregate_hash,
                 cache_mode,
                 question_hash,
-                self.provider_name,
-                self.model_name,
+                provider.provider_name,
+                provider.model_name,
                 cache_prompt_version,
                 str(partial_failure),
             )
@@ -421,7 +451,7 @@ class VisionService:
             try:
                 await self._allow(message, runtime)
                 try:
-                    observation = await self._provider.analyze(
+                    observation = await provider.analyze(
                         tuple(prepared),
                         question,
                         options=VisionAnalysisOptions(
@@ -442,8 +472,8 @@ class VisionService:
                         content_hash=aggregate_hash,
                         analysis_mode=cache_mode,
                         question_hash=question_hash,
-                        provider=self.provider_name,
-                        model=self.model_name,
+                        provider=provider.provider_name,
+                        model=provider.model_name,
                         prompt_version=cache_prompt_version,
                         observation_json=observation.model_dump_json(),
                         expires_at=expires_at,
@@ -461,6 +491,7 @@ class VisionService:
                 else:
                     error_code = f"unexpected_{type(exc).__name__}"
                 self._log_result(
+                    provider=provider,
                     conversation_key=conversation_key,
                     image_count=len(prepared),
                     total_bytes=total_bytes,
@@ -484,6 +515,7 @@ class VisionService:
             if partial_failure and not observation.partial_failure:
                 observation = observation.model_copy(update={"partial_failure": True})
         self._log_result(
+            provider=provider,
             conversation_key=conversation_key,
             image_count=len(prepared),
             total_bytes=total_bytes,
@@ -506,9 +538,10 @@ class VisionService:
         await self._resolver.close()
         await self._provider.close()
 
+    @staticmethod
     def _log_result(
-        self,
         *,
+        provider: VisionProvider,
         conversation_key: str,
         image_count: int,
         total_bytes: int,
@@ -529,8 +562,8 @@ class VisionService:
             total_bytes,
             frame_count,
             content_hash[:12],
-            self.provider_name,
-            self.model_name,
+            provider.provider_name,
+            provider.model_name,
             time.perf_counter() - started,
             cache_hit,
             singleflight_shared,
@@ -581,7 +614,7 @@ def _cache_prompt_version(
             str(runtime.max_images_per_turn),
             str(runtime.max_frames_per_turn),
             str(runtime.gif_max_frames),
-            "native-reasoning-required-v1",
+            str(runtime.thinking_enabled),
             str(runtime.thinking_budget),
             str(len(references)),
             *hints,

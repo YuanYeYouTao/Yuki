@@ -1,18 +1,20 @@
 ---
 name: deploy-options
 kind: feature
-summary: 部署选项：只能在 `.env` 里改的设置，比如时区、代理、端口、她的电脑多大。
+summary: 部署选项，包含默认时区、代理、端口和她的电脑配置。
 keywords: 部署设置, 环境变量, .env, 时区, 代理, 翻墙, 端口, 内存不够, 改命令前缀, 忽略机器人, 日志级别, proxy, timezone, docker compose
 ---
 ## 做什么
 
-有些设置在她启动前就要定好，聊天里和桌面端都改不了，写在部署目录的 `.env` 文件里。
+部署目录的 `.env` 提供启动默认值。超级管理员可以在聊天里调整部分运行设置。
 
 ## 怎么说
 
 由部署者改文件，再在部署目录运行 docker compose up -d。每一项的说明都写在 `.env.example` 里。
 
 ## 她是谁、听谁的
+
+时区、额外称呼、聊天前缀、群消息观察和输入长度都可以直接请她修改，见[运行设置](settings.md)。
 
 - `DEFAULT_TIMEZONE`：时区，默认北京时间。
 - `BOT_ALIASES`：别名，群里叫到也算叫她。

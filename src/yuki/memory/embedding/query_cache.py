@@ -15,7 +15,7 @@ from yuki.memory.embedding.models import EmbeddingBatchResult
 @dataclass(frozen=True, slots=True)
 class _CacheEntry:
     value: EmbeddingBatchResult
-    expires_at: float
+    created_at: float
 
 
 class QueryEmbeddingCache:
@@ -38,6 +38,18 @@ class QueryEmbeddingCache:
         self._entries: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._inflight: dict[str, asyncio.Task[EmbeddingBatchResult]] = {}
         self._lock = asyncio.Lock()
+
+    def resize(self, *, ttl_seconds: float, max_entries: int) -> None:
+        """Apply to existing entries without resurrecting expired queries or splitting flights."""
+        self._ttl_seconds = min(self._ttl_seconds, ttl_seconds)
+        self._purge_expired(self._clock())
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max_entries
+        self._trim()
+
+    def _trim(self) -> None:
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
 
     async def get_or_create(
         self,
@@ -77,13 +89,9 @@ class QueryEmbeddingCache:
         try:
             value = await factory()
             async with self._lock:
-                self._entries[key] = _CacheEntry(
-                    value=value,
-                    expires_at=self._clock() + self._ttl_seconds,
-                )
+                self._entries[key] = _CacheEntry(value=value, created_at=self._clock())
                 self._entries.move_to_end(key)
-                while len(self._entries) > self._max_entries:
-                    self._entries.popitem(last=False)
+                self._trim()
             return value
         finally:
             async with self._lock:
@@ -97,6 +105,10 @@ class QueryEmbeddingCache:
         return hashlib.sha256(payload).hexdigest()
 
     def _purge_expired(self, now: float) -> None:
-        expired = [key for key, entry in self._entries.items() if entry.expires_at <= now]
+        expired = [
+            key
+            for key, entry in self._entries.items()
+            if entry.created_at + self._ttl_seconds <= now
+        ]
         for key in expired:
             self._entries.pop(key, None)

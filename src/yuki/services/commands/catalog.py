@@ -733,8 +733,17 @@ MEMORY = Family(
             "dream start", "开始，会产生费用", "<任务 ID>", _RUN, changes=True, message_only=True
         ),
         Command("dream cancel", "取消", "<任务 ID>", _RUN, changes=True, message_only=True),
-        Command("dream resume", "继续", "<任务 ID>", _RUN, changes=True, message_only=True),
-        Command("dream retry", "重试失败的组", "<任务 ID>", _RUN, changes=True, message_only=True),
+        Command(
+            "dream resume", "继续已取消的任务", "<任务 ID>", _RUN, changes=True, message_only=True
+        ),
+        Command(
+            "dream retry",
+            "补跑失败、过期或因预算延后的组",
+            "<任务 ID>",
+            _RUN,
+            changes=True,
+            message_only=True,
+        ),
         Command(
             "dream rollback",
             "撤回一次任务或一步",

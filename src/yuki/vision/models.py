@@ -64,7 +64,7 @@ class VisionAnalysisOptions(_FrozenModel):
     """Per-request controls for dynamic visual reasoning."""
 
     thinking_enabled: bool = True
-    thinking_budget: int = Field(default=6144, gt=0, le=32768)
+    thinking_budget: int = Field(default=6144, gt=0)
 
 
 class VisualCharacterCandidate(_FrozenModel):

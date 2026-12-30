@@ -267,6 +267,11 @@ class VisionSettings(DomainSettings):
     vision_per_group_requests_per_minute: int = Field(gt=0)
     vision_analysis_retention_days: int = Field(gt=0)
 
+    def validate_provider(self) -> None:
+        """An independent vision connection supersedes the legacy environment provider."""
+        if self.vision_enabled and self.vision_provider.casefold() not in {"qwen", "fake"}:
+            raise ValueError("VISION_PROVIDER must be qwen or fake")
+
     @model_validator(mode="after")
     def _credentials(self) -> VisionSettings:
         if self.vision_enabled and not all(

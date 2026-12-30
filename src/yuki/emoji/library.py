@@ -288,7 +288,7 @@ class EmojiLibrary:
                     preprocessor.prepare,
                     downloaded,
                     source="current",
-                    max_frames=runtime.gif_max_frames,
+                    max_frames=min(runtime.gif_max_frames, runtime.max_frames_per_turn),
                 )
             frames = await sample_video(
                 downloaded,

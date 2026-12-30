@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -220,13 +220,14 @@ class VisibleEpisodes:
 class EpisodeIndex:
     """Render the published index of one conversation."""
 
-    def __init__(self, database: Database, *, timezone: str) -> None:
+    def __init__(self, database: Database, *, timezone: str | Callable[[], str]) -> None:
         self._database = database
         self._timezone = timezone
 
     async def render_conversation(
         self, conversation_id: str, *, session: AsyncSession | None = None
     ) -> EpisodeIndexRender:
+        timezone = self._timezone() if callable(self._timezone) else self._timezone
         async with optional_session(self._database, session, write=False) as session:
             owner = await conversation_owner(session, conversation_id)
             row = await load_index_row(session, owner, published=True)
@@ -236,7 +237,7 @@ class EpisodeIndex:
             window = row.window
             listed = (*memorable, *window)
             facts = await load_episodes(
-                session, self._timezone, MemoryFactModel.id.in_(listed), published=True
+                session, timezone, MemoryFactModel.id.in_(listed), published=True
             )
             origins = await evidence_origins(session, listed)
 
@@ -248,7 +249,7 @@ class EpisodeIndex:
 
         memorable_items = shown(memorable)
         window_items = shown(window)
-        as_of = local_datetime(row.as_of, self._timezone) if row.as_of is not None else None
+        as_of = local_datetime(row.as_of, timezone) if row.as_of is not None else None
         return EpisodeIndexRender(
             index_text=_index_text(memorable_items, window_items, row.months, as_of),
             index_fact_ids=tuple(e.id for e in (*memorable_items, *window_items)),

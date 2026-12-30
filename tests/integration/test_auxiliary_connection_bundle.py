@@ -180,7 +180,7 @@ async def test_settings_dotenv_credentials_reach_explicit_connection(
         model="fixture-dotenv",
         dimensions=2,
     )
-    provider = MemoryEmbeddingRuntime._build_provider(
+    provider = MemoryEmbeddingRuntime.prepare_connection(
         settings, connection, pool.api_key_for_alias(connection.api_key_env)
     )
     assert provider is not None

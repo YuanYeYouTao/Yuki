@@ -314,12 +314,17 @@ class DreamService:
 
         if run.organize_planned:
             return False
+        remaining = (
+            self._settings.memory_dream_max_clusters_per_run - run.statistics.distill_clusters
+        )
+        if remaining <= 0:
+            return False
         tried = await self._repository.cluster_keys(run.public_id)
         leftover = tuple(
             (cluster, facts)
             for facts in await self._repository.pending_episodes()
             if (cluster := self._distill_cluster(facts))[0] not in tried
-        )[: self._settings.memory_dream_max_clusters_per_run - run.statistics.distill_clusters]
+        )[:remaining]
         if not leftover:
             return False
         episodes = tuple(fact for _cluster, facts in leftover for fact in facts)
@@ -338,13 +343,17 @@ class DreamService:
 
         if run.organize_planned:
             return False
-        if self._embeddings.jobs is not None and self._embeddings.worker is not None:
+        jobs, worker = self._embeddings.jobs, self._embeddings.worker
+        if jobs is not None and worker is not None:
             # What the episodes just added takes part as soon as it has a vector.
-            await self._embeddings.jobs.reconcile()
-            while await self._embeddings.worker.process_once():
+            await jobs.reconcile()
+            while await worker.process_once():
                 pass
         plan = await self._organize_plan(
-            self._settings.memory_dream_max_clusters_per_run - run.statistics.distill_clusters
+            max(
+                0,
+                self._settings.memory_dream_max_clusters_per_run - run.statistics.distill_clusters,
+            )
         )
         return await self._repository.plan_organize(
             run.public_id,
@@ -1051,7 +1060,7 @@ class DreamService:
         return await self._repository.reserve_model_call(
             run_public_id=run.public_id,
             cluster_id=cluster.id,
-            maximum=self._settings.memory_dream_max_model_calls_per_run,
+            maximum=lambda: self._settings.memory_dream_max_model_calls_per_run,
         )
 
     async def _run_model[Output: BaseModel](

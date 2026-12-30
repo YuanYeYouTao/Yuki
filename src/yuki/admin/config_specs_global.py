@@ -1,4 +1,4 @@
-"""Configuration declarations that require a Bot restart."""
+"""Global Settings used by long-lived services."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from yuki.config import Settings
 _SCALAR_TYPES: dict[object, str] = {int: "integer", float: "number", bool: "boolean", str: "string"}
 
 
-def _startup(
+def _live(
     key: str,
     title: str,
     description: str,
@@ -29,22 +29,47 @@ def _startup(
         description,
         value_type="enum" if choices else _SCALAR_TYPES[Settings.model_fields[name].annotation],
         choices=choices,
-        mode=ConfigApplyMode.RESTART_REQUIRED,
+        live_settings=True,
         getter=_field(name),
         settings_fields=(name,),
         category=key.partition(".")[0],
     )
 
 
-def restart_config_specs() -> tuple[ConfigSpec, ...]:
+def global_config_specs() -> tuple[ConfigSpec, ...]:
     return (
+        _live(
+            "global.default_timezone",
+            "默认时区",
+            "新建定时任务、记忆时间解析和统计展示的默认 IANA 时区。已有任务保留原时区。",
+            field="default_timezone",
+        ),
+        _live(
+            "agent.work_enabled",
+            "新工作接纳",
+            "普通聊天和宿主调用是否创建新 Work。已有工作仍可继续或恢复。",
+            field="runtime_work_enabled",
+        ),
+        _live(
+            "conversation.bot_aliases",
+            "额外称呼",
+            "逗号分隔的额外称呼。角色名仍由角色资料提供。",
+            field="bot_aliases_csv",
+        ),
+        _live(
+            "conversation.ai_prefix",
+            "聊天触发前缀",
+            "普通聊天的附加触发前缀。保留 /ai 命令和插件直达命令。",
+            field="ai_prefix",
+        ),
         _spec(
             "memory.embedding_enabled",
             "记忆向量检索服务",
-            "默认尝试启用；缺少 Embedding 地址或密钥时降级为全文检索。保存后重启 Bot 生效。",
+            "未覆盖时按独立连接或环境开关。关闭可暂停服务，开启仍需可用且已启用的连接，"
+            "实际状态见 memory embedding status。",
             value_type="boolean",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("memory_embedding_enabled"),
             settings_fields=("memory_embedding_enabled",),
             category="memory",
@@ -52,10 +77,10 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "execution_trace.retention_days",
             "执行诊断保留天数",
-            "重启后生效；仅影响诊断记录，不影响任务恢复。",
+            "仅影响诊断记录，不影响任务恢复。",
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("execution_trace_retention_days"),
             settings_fields=("execution_trace_retention_days",),
             category="diagnostics",
@@ -63,10 +88,10 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "execution_trace.max_payload_bytes",
             "执行诊断单项字节上限",
-            "重启后生效；仅影响诊断记录，不影响任务恢复。",
+            "仅影响诊断记录，不影响任务恢复。",
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("execution_trace_max_payload_bytes"),
             settings_fields=("execution_trace_max_payload_bytes",),
             category="diagnostics",
@@ -74,11 +99,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "global.llm_concurrency",
             "全局模型并发",
-            "重启后全局同时执行的模型请求数。",
+            "全局同时执行的模型请求数。",
             aliases=("模型并发数",),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("global_llm_concurrency"),
             settings_fields=("global_llm_concurrency",),
             category="global",
@@ -86,11 +111,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "web.global_concurrency",
             "联网全局并发",
-            "重启后每个外部搜索后端允许的并发请求数。",
+            "每个外部搜索后端允许的并发请求数。",
             aliases=("联网并发数",),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("web_global_concurrency"),
             settings_fields=("web_global_concurrency",),
             category="web",
@@ -98,11 +123,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "rate_limit.per_user_per_minute",
             "每用户每分钟请求上限",
-            "重启后用户级滑动窗口限流值。",
+            "用户级滑动窗口限流值。",
             aliases=("用户限流",),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("per_user_requests_per_minute"),
             settings_fields=("per_user_requests_per_minute",),
             category="rate_limit",
@@ -110,11 +135,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "rate_limit.per_group_per_minute",
             "每群每分钟请求上限",
-            "重启后群级滑动窗口限流值。",
+            "群级滑动窗口限流值。",
             aliases=("群限流",),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("per_group_requests_per_minute"),
             settings_fields=("per_group_requests_per_minute",),
             category="rate_limit",
@@ -122,11 +147,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.enabled",
             "视觉功能开关",
-            "重启后决定是否创建并启用视觉服务。",
+            "环境视觉服务开关，已配置的独立视觉连接优先。",
             aliases=("图片识别开关", "视觉开关"),
             value_type="boolean",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_enabled"),
             settings_fields=("vision_enabled",),
             category="vision",
@@ -134,7 +159,7 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.base_url",
             "视觉 API 地址",
-            "重启后视觉 Provider 使用的 OpenAI-compatible API 基础地址。",
+            "视觉 Provider 使用的 OpenAI-compatible API 基础地址。",
             aliases=("视觉接口地址",),
             value_type="string",
             scopes=_G,
@@ -146,11 +171,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.model",
             "视觉模型名称",
-            "重启后视觉 Provider 使用的模型名称。",
+            "环境视觉模型名称，已配置的独立视觉连接优先。",
             aliases=("图片识别模型",),
             value_type="string",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_model"),
             settings_fields=("vision_model",),
             category="vision",
@@ -158,11 +183,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.global_concurrency",
             "视觉全局并发",
-            "重启后独立视觉请求信号量允许的并发数。",
+            "独立视觉请求信号量允许的并发数。",
             aliases=("视觉并发数",),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_global_concurrency"),
             settings_fields=("vision_global_concurrency",),
             category="vision",
@@ -170,11 +195,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.queue_max_pending",
             "视觉排队上限",
-            "重启后允许等待视觉流水线的最大请求数；超出后立即降级，避免无限堆积。",
+            "允许等待视觉流水线的最大请求数；超出后立即降级，避免无限堆积。",
             aliases=("识图队列长度", "视觉等待上限"),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_queue_max_pending"),
             settings_fields=("vision_queue_max_pending",),
             category="vision",
@@ -182,11 +207,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.queue_timeout_seconds",
             "视觉排队超时",
-            "重启后视觉请求等待流水线并发槽位的最长秒数，不包含 Provider 请求时间。",
+            "视觉请求等待流水线并发槽位的最长秒数，不包含 Provider 请求时间。",
             aliases=("识图排队超时", "视觉等待时间"),
             value_type="number",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_queue_timeout_seconds"),
             settings_fields=("vision_queue_timeout_seconds",),
             category="vision",
@@ -194,11 +219,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.media_download_timeout_seconds",
             "图片下载超时",
-            "重启后下载 QQ 图片或调用 OneBot get_image 等待资源时允许的最长秒数。",
+            "下载 QQ 图片或调用 OneBot get_image 等待资源时允许的最长秒数。",
             aliases=("媒体下载超时", "QQ图片下载时间"),
             value_type="number",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_media_download_timeout_seconds"),
             settings_fields=("vision_media_download_timeout_seconds",),
             category="vision",
@@ -206,11 +231,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.timeout_seconds",
             "视觉请求超时",
-            "重启后视觉 Provider 请求的总超时秒数。",
+            "视觉 Provider 请求的总超时秒数。",
             aliases=("视觉超时时间",),
             value_type="number",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_timeout_seconds"),
             settings_fields=("vision_timeout_seconds",),
             category="vision",
@@ -218,11 +243,11 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.max_output_tokens",
             "视觉输出 Token 上限",
-            "重启后视觉模型的思考与最终结构化输出 Token 上限。",
+            "视觉模型的思考与最终结构化输出 Token 上限。",
             aliases=("识图输出长度",),
             value_type="integer",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("vision_max_output_tokens"),
             settings_fields=("vision_max_output_tokens",),
             category="vision",
@@ -230,10 +255,10 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "automation.enabled",
             "自动化功能开关",
-            "重启后控制新自动化接纳与调度；原工具声明和已有执行收尾保留。",
+            "控制新自动化接纳与调度；原工具声明和已有执行收尾保留。",
             aliases=("定时任务开关", "自动任务开关"),
             value_type="boolean",
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("automation_enabled"),
             settings_fields=("automation_enabled",),
             category="automation",
@@ -243,7 +268,7 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
             "自动化轮询间隔",
             "Worker 查询到期任务的间隔秒数。",
             value_type="number",
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("automation_poll_seconds"),
             settings_fields=("automation_poll_seconds",),
             category="automation",
@@ -253,7 +278,7 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
             "自动化租约时长",
             "一个 Worker 领取任务后的数据库租约秒数。",
             value_type="integer",
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("automation_lease_seconds"),
             settings_fields=("automation_lease_seconds",),
             category="automation",
@@ -265,7 +290,7 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
             aliases=("自省开关",),
             value_type="boolean",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("memory_self_reflection_enabled"),
             settings_fields=("memory_self_reflection_enabled",),
             category="memory",
@@ -273,232 +298,301 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "memory.dream_enabled",
             "Memory Dream 开关",
-            "重启后启用每日长期记忆整理；只为已处理的实际 operation 保存检查点。",
+            "启用每日长期记忆整理；只为已处理的实际 operation 保存检查点。",
             aliases=("Dream 开关",),
             value_type="boolean",
             scopes=_G,
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             getter=_field("memory_dream_enabled"),
             settings_fields=("memory_dream_enabled",),
             category="memory",
         ),
-        _startup(
+        _live(
             "agent.subagents_enabled",
             "允许派发子任务",
             "关闭后暂停派发新的 Yuki 子任务。已接收的任务继续执行，外部委派不受影响。",
             field="subagents_enabled",
         ),
-        _startup(
+        _live(
             "agent.subagent_concurrency",
             "子任务并发数",
             "同时运行的子任务数量。全局模型并发和单批工具并发分别设置。",
             field="subagent_concurrency",
         ),
-        _startup(
+        _live(
             "agent.recent_history_tool_limit",
             "近期聊天记录默认条数",
             "读取近期聊天记录时，未指定条数采用这个值。",
             field="recent_history_tool_limit",
         ),
-        _startup(
+        _live(
             "conversation.history_around_context",
             "消息前后默认条数",
             "围绕一条消息读聊天记录时，前后各取多少条。",
         ),
-        _startup(
+        _live(
+            "conversation.max_input_characters",
+            "聊天消息长度上限",
+            "每条普通聊天消息最多接收多少个正文字符。超长消息不提交模型。",
+            field="max_input_characters",
+        ),
+        _live(
+            "conversation.observe_enabled_groups",
+            "观察已开启群的普通消息",
+            "记录已开启群里没有触发回复的消息。关闭不影响直接请求和已有记录。",
+            field="observe_enabled_groups",
+        ),
+        _live(
+            "conversation.onebot_reconnect_catchup_max_age_seconds",
+            "QQ 断线补收时间范围",
+            "OneBot 重连后最多向前补收多少秒内漏掉的消息。0 关闭重连补收。",
+            field="onebot_reconnect_catchup_max_age_seconds",
+        ),
+        _live(
+            "conversation.effect_gate_timeout_seconds",
+            "会话操作等待时间",
+            "同一会话内执行命令、发送消息或切换会话代次前，等待其他操作释放的最长秒数。",
+        ),
+        _live(
+            "memory.self_enabled",
+            "自我记忆读写",
+            "允许模型在当前授权范围内检索、写入自己的记忆。关闭不删除旧记忆。",
+            field="self_memory_enabled",
+        ),
+        _live(
+            "diagnostics.processed_event_cleanup_seconds",
+            "过期资料清理间隔",
+            "清理已过期的工具结果、插件状态、媒体分析和诊断记录等的间隔秒数。保留期限另计。",
+            field="processed_event_cleanup_seconds",
+        ),
+        _live(
             "diagnostics.model_stats_recent_error_limit",
             "最近模型错误条数",
             "管理员查询模型统计时附带的最近错误数量。",
             field="model_stats_recent_error_limit",
         ),
-        _startup(
+        _live(
+            "plugins.background_task_limit",
+            "插件后台任务上限",
+            "每个插件的后台任务上限，仍受插件清单约束。调低后不取消运行中的任务。",
+            field="plugin_background_task_limit",
+        ),
+        _live(
+            "plugins.failure_disable_threshold",
+            "插件连续失败停用次数",
+            "启动或停止失败累计达到此次数时停用插件，成功启动后清零。",
+            field="plugin_failure_disable_threshold",
+        ),
+        _live(
+            "plugins.start_timeout_seconds",
+            "插件注册和启动超时",
+            "注册和启动各阶段的最长等待秒数。",
+            field="plugin_start_timeout_seconds",
+        ),
+        _live(
+            "plugins.stop_timeout_seconds",
+            "插件停止超时",
+            "停止插件和清理后台任务各阶段的最长等待秒数。",
+            field="plugin_stop_timeout_seconds",
+        ),
+        _live(
+            "plugins.http_max_response_bytes",
+            "插件 HTTP 响应字节上限",
+            "插件通过宿主发起 HTTP 请求时，单次响应正文最多读取的字节数。",
+            field="plugin_http_max_response_bytes",
+        ),
+        _live(
+            "plugins.http_timeout_seconds",
+            "插件 HTTP 超时",
+            "插件通过宿主发起 HTTP 请求时，域名解析、连接与读写各阶段的超时秒数。",
+            field="plugin_http_timeout_seconds",
+        ),
+        _live(
             "plugins.ai_session_max_history_messages",
             "插件 AI 会话历史条数",
             "插件独立 AI 会话每次请求最多读取多少条历史消息。",
             field="plugin_ai_session_max_history_messages",
         ),
-        _startup(
+        _live(
             "web.search_depth",
             "Tavily 搜索深度",
             "仅 Tavily 搜索使用，basic 为基础搜索，advanced 为深入搜索。",
             choices=("basic", "advanced"),
         ),
-        _startup(
+        _live(
             "web.timeout_seconds",
             "网页请求超时",
             "直读网页、Tavily 和 DeepSeek 独立接口的请求超时秒数。模型搜索使用所选模型的超时。",
         ),
-        _startup(
+        _live(
             "web.max_retries",
             "外部搜索重试次数",
             "Tavily 和 DeepSeek 独立接口在连接未建立或收到 429 时最多重试几次。0 表示不重试。",
         ),
-        _startup("vision.max_download_bytes", "图片下载大小", "单张图片下载的最大字节数。"),
-        _startup(
+        _live("vision.max_download_bytes", "图片下载大小", "单张图片下载的最大字节数。"),
+        _live(
             "vision.max_prepared_bytes",
             "视觉输入大小",
             "预处理后的图片和视频帧送入视觉模型时允许的字节数。",
         ),
-        _startup("vision.max_dimension", "图片最长边", "视觉预处理后的最长边像素数。"),
-        _startup("vision.max_pixels", "图片总像素数", "视觉预处理后每张图片的总像素上限。"),
-        _startup(
+        _live("vision.max_dimension", "图片最长边", "视觉预处理后的最长边像素数。"),
+        _live("vision.max_pixels", "图片总像素数", "视觉预处理后每张图片的总像素上限。"),
+        _live(
             "memory.self_reflection_schedule_hours",
             "自省时间",
             "每天在哪些整点自省。小时为 0 到 23，用英文逗号分隔，例如 4,12,20。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_timezone",
             "自省时区",
             "自省时间和每日请求统计采用的 IANA 时区，例如 Asia/Shanghai。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_poll_seconds",
             "自省调度检查间隔",
             "检查自省计划和未完成批次的间隔秒数。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_quiet_seconds",
             "自省前等待时间",
             "前台空闲多少秒后开始准备下一批自省。0 表示空闲后不额外等待。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_max_batches_per_run",
             "自省每轮批次上限",
             "一轮自省最多尝试处理多少批事件。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_max_daily_calls",
             "自省每日调用上限",
             "按自省时区累计每天发出的模型请求，重试也计入。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_event_threshold",
             "自省待处理事件数",
             "会话积累多少条新事件可以纳入自省。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_character_threshold",
             "自省待处理字符数",
             "会话积累多少字符的新内容可以纳入自省。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_max_wait_seconds",
             "自省最长等待时间",
             "会话积压达到多少秒后，即使条数或字符数较少也可以纳入自省。",
         ),
-        _startup("memory.self_reflection_max_events", "自省单批事件数", "一批最多读取多少条事件。"),
-        _startup(
+        _live("memory.self_reflection_max_events", "自省单批事件数", "一批最多读取多少条事件。"),
+        _live(
             "memory.self_reflection_max_characters",
             "自省单批字符数",
             "一批事件的文本字符预算。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_max_output_tokens",
             "自省模型输出预算",
             "一次自省请求允许模型输出的最大 token 数。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_timeout_seconds",
             "自省模型超时",
             "自省模型请求的超时秒数。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_tool_receipt_characters",
             "自省工具回执摘录长度",
             "为自省保留的每条工具回执摘录的字符上限。",
         ),
-        _startup(
+        _live(
             "memory.self_reflection_tool_receipt_retention_days",
             "自省工具回执保留时间",
             "为自省保留工具回执的天数。",
         ),
-        _startup(
-            "memory.dream_schedule_hour", "Dream 调度小时", "夜间整理在指定时区内的启动小时。"
-        ),
-        _startup(
+        _live("memory.dream_schedule_hour", "Dream 调度小时", "夜间整理在指定时区内的启动小时。"),
+        _live(
             "memory.dream_timezone", "Dream 时区", "夜间整理使用的 IANA 时区，例如 Asia/Shanghai。"
         ),
-        _startup("memory.dream_poll_seconds", "Dream 检查间隔", "检查夜间整理计划的间隔秒数。"),
-        _startup(
+        _live("memory.dream_poll_seconds", "Dream 检查间隔", "检查夜间整理计划的间隔秒数。"),
+        _live(
             "memory.dream_max_clusters_per_run",
             "Dream 每轮簇上限",
             "夜间增量整理每轮最多尝试的候选簇数。",
         ),
-        _startup(
+        _live(
             "memory.dream_max_model_calls_per_run",
             "Dream 每轮调用上限",
             "提炼和合并的实际请求共用本轮预算，包括格式修复与传输重试。",
         ),
-        _startup(
+        _live(
             "memory.dream_similarity_threshold",
             "Dream 相似度阈值",
             "构造分区内候选相似图的余弦阈值。",
         ),
-        _startup("memory.dream_max_cluster_size", "Dream 每簇大小", "一簇最多一起整理多少条记忆。"),
-        _startup(
+        _live("memory.dream_max_cluster_size", "Dream 每簇大小", "一簇最多一起整理多少条记忆。"),
+        _live(
             "memory.dream_max_input_characters",
             "Dream 输入预算",
             "每次夜间整理的模型输入材料字符预算。",
         ),
-        _startup(
+        _live(
             "memory.dream_max_output_tokens",
             "Dream 模型输出预算",
             "每次夜间整理请求的模型输出 token 上限，包括收尾时的挑选。",
         ),
-        _startup(
+        _live(
             "memory.dream_evidence_per_fact",
             "Dream 每条记忆的依据数",
             "整理一条记忆时最多带入几条依据。",
         ),
-        _startup(
+        _live(
             "memory.dream_evidence_excerpt_characters",
             "Dream 依据摘录长度",
             "每条依据的摘录字符上限。",
         ),
-        _startup(
+        _live(
             "memory.resident_max_selections_per_run",
             "Dream 收尾挑选次数",
             "每次收尾更新常驻记忆、画像和经历目录时共用的挑选次数上限。",
         ),
-        _startup(
+        _live(
             "memory.embedding_request_timeout_seconds",
             "向量请求超时",
             "记忆向量服务的 HTTP 请求超时秒数。",
         ),
-        _startup(
+        _live(
             "memory.embedding_max_text_characters", "向量文本长度", "记忆向量化前的文本字符上限。"
         ),
-        _startup(
+        _live(
             "memory.embedding_worker_enabled",
             "后台向量索引开关",
             "有向量连接时，是否在后台处理记忆向量索引任务。",
         ),
-        _startup(
+        _live(
             "memory.embedding_worker_interval_seconds",
             "向量索引检查间隔",
             "后台检查向量索引任务的间隔秒数。",
         ),
-        _startup(
+        _live(
             "memory.embedding_worker_claim_limit",
             "向量索引每批任务数",
             "后台一次最多领取多少条向量索引任务。",
         ),
-        _startup(
+        _live(
             "memory.embedding_retry_initial_seconds",
             "向量索引首次重试等待",
             "向量索引任务失败后，首次重试前等待的秒数。",
         ),
-        _startup(
+        _live(
             "memory.embedding_http_concurrency",
             "向量请求并发数",
             "同时请求向量服务的 HTTP 请求数量上限。",
         ),
-        _startup(
+        _live(
             "memory.embedding_query_cache_ttl_seconds",
             "查询向量缓存有效期",
             "相同查询的向量在内存中可复用的秒数。",
         ),
-        _startup(
+        _live(
             "memory.embedding_query_cache_max_entries",
             "查询向量缓存容量",
             "内存中最多缓存多少条查询向量。",

@@ -105,7 +105,7 @@ def observer_vendor(loopback_provider):
         yield vendor
 
 
-async def test_independent_restart_and_semantic_receipt(database, tmp_path, observer_vendor):
+async def test_independent_live_and_semantic_receipt(database, tmp_path, observer_vendor):
     extra = f"""
 [semantic_observation]
 route = "obs"
@@ -134,16 +134,13 @@ response_model = "observe-1-remote"
         assert result["success"], result
         receipt = result["change"]
         assert receipt["consumers"]["semantic"]
-        assert "语义" in receipt["effective"] and "重启" in receipt["effective"]
+        assert "重启" not in receipt["effective"]
         assert receipt["purposes"]["memory_dream"] == {
             "before": ["main"],
             "saved": ["aux"],
-            "running": ["main"],
+            "running": ["aux"],
         }
         assert set(receipt["key_targets"]) == {"connection.embedding", "semantic.obs"}
-        await scene.close()
-        await scene.start()
-        await scene.app.semantic_participation.reload_semantic_configuration()
         (active,) = await scene.say("现在生效了吗", ["model inventory"])
         assert active["running"]["semantic"] == "obs"
         assert active["purposes"]["memory_dream"]["running"] == ["aux"]

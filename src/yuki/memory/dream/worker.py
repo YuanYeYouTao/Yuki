@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.config import Settings
 from yuki.memory.dream.db_models import (
@@ -26,6 +28,7 @@ from yuki.memory.dream.repository import DreamRepository
 from yuki.memory.dream.service import DreamBudgetExhausted, DreamQualityError, DreamService
 from yuki.memory.resident_selection import ResidentSelection
 from yuki.model_runtime.structured import StructuredTaskError
+from yuki.persistence.commit_hints import after_commit
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +46,26 @@ class DreamWorker:
         self._repository = repository
         self._service = service
         self._resident = resident
-        self._timezone = ZoneInfo(settings.memory_dream_timezone)
+        self._unsubscribe: Callable[[], None] | None = None
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._process_lock = asyncio.Lock()
 
     async def start(self) -> None:
-        if not self._settings.memory_dream_enabled or self._task is not None:
+        if self._task is not None:
             return
         self._stop.clear()
         await self._repository.reset_processing_after_restart()
+        self._unsubscribe = self._settings.on_change(
+            (
+                "memory_dream_enabled",
+                "memory_dream_schedule_hour",
+                "memory_dream_timezone",
+                "memory_dream_poll_seconds",
+            ),
+            self._wake.set,
+        )
         self._task = asyncio.create_task(self._run(), name="memory-dream-worker")
         logger.info(
             "memory_dream_started hour=%d timezone=%s ",
@@ -62,6 +74,9 @@ class DreamWorker:
         )
 
     async def close(self) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         self._stop.set()
         self._wake.set()
         if self._task is not None:
@@ -74,11 +89,23 @@ class DreamWorker:
             raise RuntimeError("Memory Dream 当前未启用")
         return await self._service.plan_full(actor_user_id=actor_user_id)
 
-    async def start_run(self, public_id: str) -> DreamRun:
-        if not await self._repository.start_run(public_id):
-            raise RuntimeError("Dream 任务不存在、状态不可启动，或已有独占任务运行")
-        self._wake.set()
-        run = await self._repository.get_run(public_id)
+    async def start_run(
+        self, public_id: str, *, retry: bool = False, session: AsyncSession | None = None
+    ) -> DreamRun:
+        if not self._settings.memory_dream_enabled:
+            raise RuntimeError("Memory Dream 当前未启用")
+        if not await self._repository.start_run(public_id, retry=retry, session=session):
+            if retry:
+                raise RuntimeError("没有可重试的失败、过期或因预算延后的组，或已有独占任务运行")
+            raise RuntimeError(
+                "没有可启动的计划或可继续的任务，或已有独占任务运行。"
+                "补跑失败或因预算延后的组请用 memory dream retry。"
+            )
+        if session is None:
+            self._wake.set()
+        else:
+            after_commit(session, self, self._wake.set)
+        run = await self._repository.get_run(public_id, session=session)
         assert run is not None
         return run
 
@@ -105,10 +132,8 @@ class DreamWorker:
     async def resume(self, public_id: str) -> DreamRun:
         return await self.start_run(public_id)
 
-    async def retry(self, public_id: str) -> DreamRun:
-        if not await self._repository.retry_failed(public_id):
-            raise RuntimeError("Dream 任务没有可重试的失败簇")
-        return await self.start_run(public_id)
+    async def retry(self, public_id: str, *, session: AsyncSession | None = None) -> DreamRun:
+        return await self.start_run(public_id, retry=True, session=session)
 
     async def rollback_operation(self, public_id: str) -> bool:
         if self._process_lock.locked():
@@ -144,17 +169,20 @@ class DreamWorker:
 
     async def _run(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
+            if not self._settings.memory_dream_enabled:
+                await self._wake.wait()
+                continue
             async with self._process_lock:
                 try:
                     await self._schedule_if_due()
                     await self._drain_active()
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("memory_dream_loop_failed error_category=%s", type(exc).__name__)
-            self._wake.clear()
             try:
                 await asyncio.wait_for(
                     self._wake.wait(),
-                    timeout=min(60.0, self._settings.memory_dream_poll_seconds),
+                    timeout=self._settings.memory_dream_poll_seconds,
                 )
             except TimeoutError:
                 pass
@@ -162,7 +190,8 @@ class DreamWorker:
     async def _schedule_if_due(self) -> None:
         """Run the latest scheduled hour already reached, also when it was slept through."""
         hour = self._settings.memory_dream_schedule_hour
-        reached = datetime.now(UTC).astimezone(self._timezone) - timedelta(hours=hour)
+        zone = ZoneInfo(self._settings.memory_dream_timezone)
+        reached = datetime.now(UTC).astimezone(zone) - timedelta(hours=hour)
         slot = f"{reached.date().isoformat()}:{hour:02d}"
         if await self._repository.slot_unavailable(slot):
             return
@@ -172,7 +201,7 @@ class DreamWorker:
         run = await self._repository.active_run()
         if run is None:
             return
-        while not self._stop.is_set():
+        while not self._stop.is_set() and self._settings.memory_dream_enabled:
             refreshed = await self._repository.get_run(run.public_id)
             if refreshed is None or refreshed.status.value != "running":
                 return
@@ -183,7 +212,9 @@ class DreamWorker:
                     run
                 ) or await self._service.plan_organize(run):
                     continue
-                await self._select_resident(run.public_id)
+                # A retry reopens only this plan’s groups, not the global owner queue.
+                if run.published_at is None:
+                    await self._select_resident(run.public_id)
                 await self._repository.finalize_run(run.public_id)
                 return
             try:

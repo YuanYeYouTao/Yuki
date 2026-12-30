@@ -53,6 +53,7 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
                 getter=_field(field),
                 settings_fields=(field,),
                 category="watchdog",
+                live_settings=True,
             )
             for key, title, description, field in (
                 (
@@ -200,7 +201,8 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             "记忆生命周期维护",
             "是否运行只改变事实状态的本地维护 Worker。",
             value_type="boolean",
-            scopes=_GGU,
+            scopes=_G,
+            live_settings=True,
             getter=_field("memory_maintenance_enabled"),
             settings_fields=("memory_maintenance_enabled",),
             category="memory",
@@ -210,7 +212,8 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             "记忆维护间隔",
             "生命周期维护 Worker 的扫描间隔秒数。",
             value_type="number",
-            scopes=_GGU,
+            scopes=_G,
+            live_settings=True,
             getter=_field("memory_maintenance_interval_seconds"),
             settings_fields=("memory_maintenance_interval_seconds",),
             category="memory",
@@ -220,7 +223,8 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             "记忆维护批量",
             "单次生命周期维护最多处理的事实数。",
             value_type="integer",
-            scopes=_GGU,
+            scopes=_G,
+            live_settings=True,
             getter=_field("memory_maintenance_batch_limit"),
             settings_fields=("memory_maintenance_batch_limit",),
             category="memory",

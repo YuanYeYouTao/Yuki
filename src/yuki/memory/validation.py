@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -67,7 +68,7 @@ class MemoryClaimValidator:
         resolver: SubjectResolver | None = None,
         temporal: MemoryTemporalResolver | None = None,
         *,
-        timezone_name: str = "Asia/Shanghai",
+        timezone_name: str | Callable[[], str] = "Asia/Shanghai",
     ) -> None:
         self._resolver = resolver or SubjectResolver()
         self._temporal = temporal or MemoryTemporalResolver()
@@ -188,7 +189,9 @@ class MemoryClaimValidator:
                 valid_from=claim.valid_from,
                 valid_until=claim.valid_until,
                 occurred_at=event.occurred_at,
-                timezone_name=self._timezone_name,
+                timezone_name=self._timezone_name()
+                if callable(self._timezone_name)
+                else self._timezone_name,
             )
         except ValueError:
             raise _MemoryClaimRejected("invalid_temporal_value") from None

@@ -33,7 +33,9 @@ class TavilyWebSearchProvider(ExternalWebProvider):
         payload: dict[str, Any] = {
             "query": query,
             "topic": request.topic,
-            "search_depth": self._search_depth,
+            "search_depth": self._runtime().web_search_depth
+            if self._runtime
+            else self._search_depth,
             "max_results": request.max_results,
             "include_answer": False,
             "include_raw_content": False,

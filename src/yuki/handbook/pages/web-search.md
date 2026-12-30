@@ -21,7 +21,9 @@ keywords: 读网页, 本地直读, 读页服务, 全局搜索后端, 默认搜�
 
 超级管理员可以在本人私聊说“主聊天模型和插件都别动，只把主聊天的联网搜索换成 DeepSeek 独立接口”。可以在同一条消息里另起一行给专用密钥，明确允许使用它。她会核对各用途的连接。同一份模型配置被多个用途共用时，先分开配置再改。没有单独指定读页方式时，读网页会跟随搜索设置。
 
-用 `/ai admin model search` 查看已保存的选择，用 `/ai admin model show` 核对已加载的配置。改密钥或独立连接段需重启。修改全局后端可能同时影响主聊、插件会话和插件直接调用。
+用 `/ai admin model search` 查看已保存的选择，用 `/ai admin model show` 核对已加载的配置。更换独立搜索密钥或后端可在线生效。联网已开启时，`native`、`both` 和 `tavily` 之间可以直接切换。开启或关闭整套联网工具仍需重启。修改全局后端可能同时影响主聊、插件会话和插件直接调用。
+
+超级管理员可以直接说“把 Tavily 的搜索深度调成 basic”或“每个独立搜索接口最多同时发两条请求”。搜索深度、外部接口并发、超时和重试次数都可以在线调整。直接读网页也用 `web.timeout_seconds`。通过模型搜索时，模型请求本身的超时由对应模型配置决定。
 
 - `/ai admin model search mode disabled` 关闭联网。模式还可选 native、tavily、both，写 auto 恢复部署设置。
 - `/ai admin model search backend model` 选择模型搜索。选外部服务可把 model 换为 deepseek 或 tavily。用 auto 恢复部署的后端选择。

@@ -483,8 +483,8 @@ async def test_search_and_embedding_use_their_existing_connections(database, tmp
         assert restored["connections"]["search"]["profile"] == "main_search"
         assert "main_search" not in scene.profiles.read_text()
         edited, live = await scene.say("换向量模型", ["model route embedding larger", "model show"])
-        assert "重启" in edited["change"]["effective"]
-        assert live["connections"]["embedding"] == "smaller"
+        assert "重启" not in edited["change"]["effective"]
+        assert live["connections"]["embedding"] == "larger"
         saved = tomllib.loads(scene.profiles.read_text())
         assert saved["embedding"]["model"] == "larger"
         assert saved["embedding"]["base_url"] == "http://127.0.0.1:1"

@@ -9,7 +9,7 @@ import json
 import os
 import tempfile
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from heapq import nsmallest
@@ -45,10 +45,10 @@ class ToolArtifactRepository:
         retention_seconds: int,
         max_artifact_bytes: int = 64 * 1024 * 1024,
         max_total_bytes: int = 512 * 1024 * 1024,
-        max_media_bytes: int = 6_291_456,
-        max_media_frames: int = 32,
+        max_media_bytes: int | Callable[[], int] = 6_291_456,
     ) -> None:
-        if retention_seconds <= 0 or max_media_bytes <= 0 or max_media_frames <= 0:
+        initial = max_media_bytes() if callable(max_media_bytes) else max_media_bytes
+        if retention_seconds <= 0 or initial <= 0:
             raise ValueError("artifact retention must be positive")
         self._database = database
         self._root = root
@@ -56,7 +56,6 @@ class ToolArtifactRepository:
         self._max_artifact_bytes = max_artifact_bytes
         self._max_total_bytes = max_total_bytes
         self._max_media_bytes = max_media_bytes
-        self._max_media_frames = max_media_frames
         self._storage_lock = asyncio.Lock()
         self._orphan_iterator: Iterator[Path] | None = None
 
@@ -363,15 +362,16 @@ class ToolArtifactRepository:
         """Archive authorized pixels privately under the existing artifact owner."""
         if access is None:
             raise ValueError("artifact_source_incomplete")
-        if (
-            not images
-            or len(images) > self._max_media_frames
-            or sum(len(i.data_url) for i in images) > self._max_media_bytes
-        ):
+        budget = (
+            self._max_media_bytes() if callable(self._max_media_bytes) else self._max_media_bytes
+        )
+        # The runner applies the current request's frame count at dispatch. A
+        # different turn's budget cannot invalidate a previously archived result.
+        if not images or sum(len(i.data_url) for i in images) > budget:
             raise ValueError("artifact_media_capacity")
         content = json.dumps({"images": [asdict(image) for image in images]}, ensure_ascii=False)
         encoded = content.encode("utf-8")
-        if len(encoded) > self._max_media_bytes + 65536:
+        if len(encoded) > budget + 65536:
             raise ValueError("artifact_media_capacity")
         return await self.write_artifact(
             provider_id=provider_id,
@@ -490,7 +490,7 @@ class ToolArtifactRepository:
                         replace(ChatImage(**item), source="tool", tool_handle=handle_id)
                         for item in decoded_media["images"]
                     )
-                    if not prepared_images or len(prepared_images) > self._max_media_frames:
+                    if not prepared_images:
                         raise ValueError("invalid media count")
                 except (ValueError, TypeError, KeyError, RecursionError):
                     return False, _artifact_error(

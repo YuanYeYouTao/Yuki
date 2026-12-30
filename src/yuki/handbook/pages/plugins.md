@@ -36,9 +36,18 @@ keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插�
 - 接口不兼容的插件不会加载。适配后的插件清单变了，要重新审阅权限、批准和启用。
 - 默认不启用插件系统。总开关是 `plugins.enabled`，目录是 `plugins.directory`，都要重启生效。看全部：`/ai admin config list plugins`。
 
+## 在线调整插件运行设置
+
+超级管理员可以直接告诉 Yuki 要改什么。她可以用 `yuki("config list plugins")` 查看设置，用 `yuki("config set plugins.http_timeout_seconds 20")` 把插件 HTTP 超时调到 20 秒。用 `yuki("config unset plugins.http_timeout_seconds")` 恢复原值。以下设置都可在线修改。
+
+- `plugins.hook_timeout_seconds` 控制下次事件回调的默认超时。插件单独声明的超时仍然有效。
+- `plugins.background_task_limit` 调整每个插件能启动的后台任务数，仍受该插件清单限制。调小不会中断在跑的任务。
+- `plugins.start_timeout_seconds` 和 `plugins.stop_timeout_seconds` 分别调整注册、启动和停止阶段的等待时间。启动或停止失败累计达到 `plugins.failure_disable_threshold` 次会停用插件。成功启动后重新计数。
+- `plugins.http_timeout_seconds` 控制域名解析、连接和读写各阶段的超时。`plugins.http_max_response_bytes` 控制响应正文的字节上限。已发出的请求沿用原设置。
+
 ## 插件会话历史
 
-插件可以有自己独立的 AI 会话。超级管理员用 `/ai admin config set plugins.ai_session_max_history_messages 100` 调整每次请求最多读取的历史消息条数，重启后生效。改小这个值不会删除历史。
+插件可以有自己独立的 AI 会话。超级管理员用 `/ai admin config set plugins.ai_session_max_history_messages 100` 调整每次请求最多读取的历史消息条数，下一次请求生效。改小这个值不会删除历史。
 
 ## 开发
 

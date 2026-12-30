@@ -552,11 +552,11 @@ class HostPluginContext:
         approved_permissions: Iterable[PluginPermission],
         services: PluginFacadeServices,
         features: Iterable[str] = DEFAULT_FEATURES,
-        scheduler_task_limit: int = 4,
+        scheduler_task_limit: int | Callable[[], int] = 4,
     ) -> None:
         if not plugin_id:
             raise ValueError("plugin_id cannot be empty")
-        if scheduler_task_limit < 0:
+        if not callable(scheduler_task_limit) and scheduler_task_limit < 0:
             raise ValueError("scheduler_task_limit must be non-negative")
         self._plugin_id = plugin_id
         self._closed = False
@@ -755,6 +755,7 @@ class HostPluginContext:
         assert invocation is not None
         store = self._services.media_artifacts
         preparer = self._services.native_media
+        runtime = invocation.runtime_config.vision if invocation.runtime_config else None
         images: list[ChatImage] = []
         for handle in dict.fromkeys(handles):
             original, data = await store.read_owned(
@@ -767,7 +768,9 @@ class HostPluginContext:
                 or stored_utc(original.expires_at) != stored_utc(handle.expires_at)
             ):
                 raise PluginPermissionError("selected media artifact version does not match")
-            prepared = await asyncio.to_thread(preparer.prepare_image, data, source="tool")
+            prepared = await asyncio.to_thread(
+                preparer.prepare_image, data, source="tool", runtime=runtime
+            )
             images.extend(
                 replace(
                     image,
@@ -780,7 +783,9 @@ class HostPluginContext:
                 )
                 for image in prepared
             )
-            preparer.check_budget(tuple(images))
+            preparer.check_budget(
+                tuple(images), max_frames=runtime.max_frames_per_turn if runtime else None
+            )
         await self._validate_selected_media(tuple(images))
         return tuple(images)
 
@@ -2088,9 +2093,9 @@ class _StorageFacade:
 
 
 class _SchedulerFacade:
-    def __init__(self, host: HostPluginContext, *, task_limit: int) -> None:
+    def __init__(self, host: HostPluginContext, *, task_limit: int | Callable[[], int]) -> None:
         self._host = host
-        self._task_limit = task_limit
+        self._task_limit = task_limit if callable(task_limit) else lambda: task_limit
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._stopped = asyncio.Event()
 
@@ -2102,7 +2107,7 @@ class _SchedulerFacade:
         if _TASK_NAME.fullmatch(name) is None:
             raise ValueError("managed task name is invalid")
         self._discard_finished()
-        if len(self._tasks) >= self._task_limit:
+        if len(self._tasks) >= self._task_limit():
             raise PluginPermissionError("plugin background task limit reached")
         task_id = str(uuid.uuid4())
 

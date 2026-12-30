@@ -17,7 +17,7 @@ from yuki.memory.embedding.models import (
     EmbeddingUsage,
     EmbeddingVector,
 )
-from yuki.memory.embedding.provider import EmbeddingProviderError
+from yuki.memory.embedding.provider import EmbeddingProviderError, HTTPEmbeddingProvider
 
 _QWEN_CAPABILITIES = EmbeddingProviderCapabilities(
     max_batch_size=20,
@@ -35,7 +35,7 @@ def _endpoint_identity(base_url: str) -> str:
     return f"{parsed.scheme.casefold()}://{parsed.netloc.casefold()}{parsed.path.rstrip('/')}"
 
 
-class QwenDashScopeEmbeddingProvider:
+class QwenDashScopeEmbeddingProvider(HTTPEmbeddingProvider):
     """One reusable AsyncClient with strict index and vector validation."""
 
     def __init__(
@@ -72,9 +72,7 @@ class QwenDashScopeEmbeddingProvider:
         self._url = f"{base_url.rstrip('/')}{_EMBEDDING_PATH}"
         self._api_key = api_key
         self._query_instruct = query_instruct.strip()
-        self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._semaphore = asyncio.Semaphore(http_concurrency)
-        self._profile = EmbeddingProviderProfile(
+        profile = EmbeddingProviderProfile(
             provider_id="qwen_dashscope",
             model_id=model.strip(),
             dimensions=dimensions,
@@ -84,9 +82,7 @@ class QwenDashScopeEmbeddingProvider:
             endpoint_identity=identity,
         )
 
-    @property
-    def profile(self) -> EmbeddingProviderProfile:
-        return self._profile
+        super().__init__(profile, client, timeout_seconds, http_concurrency)
 
     @property
     def capabilities(self) -> EmbeddingProviderCapabilities:
@@ -118,10 +114,14 @@ class QwenDashScopeEmbeddingProvider:
         batches = tuple(texts[offset : offset + size] for offset in range(0, len(texts), size))
 
         async def request_batch(batch: tuple[str, ...]) -> EmbeddingBatchResult:
-            async with self._semaphore:
+            async with self._request_slot():
                 return await self._request(batch, text_type=text_type, instruct=instruct)
 
-        results = await asyncio.gather(*(request_batch(batch) for batch in batches))
+        results = (
+            [await request_batch(texts)]
+            if len(batches) == 1
+            else await asyncio.gather(*(request_batch(batch) for batch in batches))
+        )
         for result in results:
             vectors.extend(result.vectors)
             if result.usage.input_tokens is None:
@@ -253,9 +253,6 @@ class QwenDashScopeEmbeddingProvider:
                 request_id=request_id if isinstance(request_id, str) else None,
             ),
         )
-
-    async def close(self) -> None:
-        await self._client.aclose()
 
     def __repr__(self) -> str:
         return (

@@ -21,10 +21,12 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 
 整理和体检：
 
-- `/ai admin memory dream plan|list|show|status|preview|start|cancel|resume|retry|rollback`：夜间整理。
+- `/ai admin memory dream list` 查夜间整理编号。`/ai admin memory dream status <编号>` 看任务和已用次数，`/ai admin memory dream show <编号> [页码]` 看各组的结果和错误。
+- `/ai admin memory dream plan` 建全量整理计划，`/ai admin memory dream preview <编号> <组号>` 预览一组，`/ai admin memory dream start <编号>` 启动计划。`/ai admin memory dream rollback <run|operation> <ID>` 撤回整个任务或其中一步。
+- 用 `/ai admin memory dream cancel <编号>` 取消后，`/ai admin memory dream resume <编号>` 接着跑剩下的组。要补跑原任务里的失败、过期或因预算延后的组，用 `/ai admin memory dream retry <编号>`。已完成的任务也可能有因预算延后的组。补跑沿用已花的次数，可以先[调高请求上限](memory-nightly.md)。
 - `/ai admin memory self-reflection status [周期编号] [页码]` 查自省进度。不填编号时查最近一次人工周期。历史失败项和因前台抢占或当日额度延后的批次会列出最近的领取和结果。老报告只记了延后数量时，无法据此追踪原批次。查不到现状时显示未知。
 - `/ai admin memory self-reflection retry <批次编号>` 让失败批次恢复等待，保留原有额度和回执。`/ai admin memory self-reflection run` 登记一次人工周期，可能产生费用。
-- `/ai admin memory doctor`、`/ai admin memory maintenance status|run`：一致性和日常维护。
+- `/ai admin memory doctor`、`/ai admin memory maintenance status|run`：一致性和日常维护。维护任务按全局设置运行。调整 `memory.maintenance_enabled`、`memory.maintenance_interval_seconds` 会唤醒它，`memory.maintenance_batch_limit` 决定下一批检查多少条。
 - `/ai admin memory index status|rebuild`：全文索引。
 - `/ai admin memory embedding status|doctor|retry|rebuild|purge-old`：语义索引。
 
@@ -44,9 +46,9 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 - 首次接入新的 OpenAI 兼容服务，超级管理员本人私聊发 `/ai secret embedding <基础地址> <模型名> <维度> <密钥>`。填服务商给的 API 基础地址和向量模型实际输出的维度。这条命令不会覆盖已有连接。
 - 只换已有连接的密钥，超级管理员本人私聊发 `/ai secret connection embedding <密钥>`。不会更改原先共用密钥的聊天配置。
 
-夜间整理、自省和向量检索可以分别切换。说清要改哪些连接、是否也换备用。只添加供应商会保留原设置。换了向量模型后，重启会改用对应的索引。只换密钥不需要重建索引。
+夜间整理、自省和向量检索可以分别切换。说清要改哪些连接、是否也换备用。只添加供应商会保留原设置。向量模型可以在线切换，生效时会保留原索引并切换到对应的索引。只换密钥不需要重建索引。
 
-发过密钥请及时撤回平台原消息。重启后用 `/ai admin memory embedding status` 查看状态。要验证服务能否返回向量，用 `/ai admin memory embedding doctor`，会实际请求接口，可能收费。
+发过密钥请及时撤回平台原消息。保存后用 `/ai admin memory embedding status` 查看状态。要验证服务能否返回向量，用 `/ai admin memory embedding doctor`，会实际请求接口，可能收费。
 
 ## 怎么改记忆向量维度和记忆查询指令
 
@@ -55,7 +57,7 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 - `/ai admin model connection edit embedding dimensions 1024` 改向量维度。千问原生接口只支持 1024 维，用 `/ai admin model connection edit embedding query_instruct <指令>` 改千问的查询指令。
 - `/ai admin model connection disable embedding` 停用，改成 enable 再开。移除独立连接用 `/ai admin model connection delete embedding`，保留密钥并恢复原设置。
 
-独立连接的开关和型号优先于原设置，重启后生效。更换向量配置会保留原索引，新索引的状态用 `/ai admin memory embedding status` 查看。
+独立连接的开关和型号优先于原设置。超级管理员可以让 Yuki 用 `yuki("config set memory.embedding_enabled false")` 暂停向量服务，用 `yuki("config unset memory.embedding_enabled")` 恢复原配置。独立连接已停用时，需先启用该连接。新索引就绪前仍可按关键词查找记忆。
 
 ## 今天记了什么
 
@@ -63,7 +65,9 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 
 ## 向量索引怎么调
 
-用 `/ai admin config search embedding` 查后台索引开关、每批任务数、重试间隔、文本长度、请求超时、并发和查询向量缓存。超级管理员可以用 `/ai admin config set memory.embedding_http_concurrency 3` 把并发数调到 3。缓存能用多久看 `memory.embedding_query_cache_ttl_seconds`，能放多少条看 `memory.embedding_query_cache_max_entries`。这些全局设置重启后生效。
+用 `/ai admin config search embedding` 查后台索引开关、每批任务数、轮询和重试间隔、文本长度、请求超时、并发和查询向量缓存。这些设置都可在线修改。超级管理员可以让 Yuki 用 `yuki("config set memory.embedding_http_concurrency 3")` 把并发数调到 3。已发出的请求和已领取的任务会继续完成。改文本长度会切换索引，已有记忆可能需要重新生成向量，可能收费。
+
+缓存能用多久看 `memory.embedding_query_cache_ttl_seconds`，能放多少条看 `memory.embedding_query_cache_max_entries`。缩短有效期或调低容量会清理过期或多余的缓存。
 
 ## 画像和常驻记忆
 

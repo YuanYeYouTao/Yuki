@@ -82,14 +82,18 @@ async def test_search_defaults_and_named_profile_survive_restart(database, tmp_p
         assert catalog.profiles["spare"].search_connection == "wide"
         assert set(catalog.profiles) == {"main", "spare", "wide"}
         assert doc["routes"]["chat_agent"] == "main"
+        (enabled,) = await scene.say("切换已启用的联网模式", ["model search mode both"])
+        assert "重启" not in enabled["change"]["effective"]
+        assert scene.app.settings.web.mode.value == "both"
         edited = await scene.say(
             "关闭联网，切换默认后端",
             ["model search mode disabled", "model search backend tavily", "model search show"],
         )
         assert "重启" in edited[0]["change"]["effective"]
+        assert scene.app.settings.web.mode.value == "both"
         assert edited[-1]["mode"] == "disabled" and edited[-1]["backend"] == "tavily"
         assert _saved(scene)["search"]["tavily_api_key_env"] == ALIAS
-        assert scene.app.models.router.catalog.search.mode == "native"
+        assert scene.app.models.router.catalog.search.mode == "both"
         await scene.close()
         await scene.start()
         assert scene.app.models.router.catalog.search.mode == "disabled"
@@ -129,7 +133,7 @@ async def test_independent_connections_restart_edit_disable_and_remove(
             ],
         )
         for reply in edits[:-1]:
-            assert reply.get("success") and "重启" in reply["change"]["effective"], reply
+            assert reply.get("success") and "重启" not in reply["change"]["effective"], reply
         _private(scene, edits)
         saved = _saved(scene)
         assert "127.0.0.1:2" not in scene.profiles.read_text()
@@ -144,7 +148,10 @@ async def test_independent_connections_restart_edit_disable_and_remove(
         for invalid in ("document_template_version 3", "provider qwen_dashscope", "dimensions 0"):
             await scene.admin(f"model connection edit embedding {invalid}")
             assert _saved(scene) == saved
-        assert scene.app.models.router.catalog.vision is None
+        catalog = scene.app.models.router.catalog
+        assert catalog.vision.model == "look2" and not catalog.vision.enabled
+        assert catalog.asr.protocol == "audio_transcriptions"
+        assert scene.app.memory_embeddings.dimensions == 512
         await scene.close()
         await scene.start()
         catalog = scene.app.models.router.catalog
@@ -156,7 +163,7 @@ async def test_independent_connections_restart_edit_disable_and_remove(
         assert _saved(scene)["vision"]["enabled"]
         await scene.admin("model connection delete asr")
         final = _saved(scene)
-        assert "asr" not in final
+        assert "asr" not in final and scene.app.models.router.catalog.asr is None
         assert set(final["profiles"]["api"].pop("capabilities")) == set(api.pop("capabilities"))
         assert final["profiles"]["api"] == api
         RESULTS["connections"] = edits[-1]
@@ -206,7 +213,7 @@ response_model = "observe-1-remote"
         assert "second" in _saved(scene)["semantic_observation"]["connections"]
         await scene.admin("model connection add asr main voice")
         cleared, pending = await scene.say(
-            "另有待重启的配置，不影响接话连接", ["model semantic use none", "model semantic"]
+            "更改语音后关闭接话连接", ["model semantic use none", "model semantic"]
         )
         assert "立即" in cleared["change"]["effective"]
         assert pending["matches_loaded"] is True and pending["route"] == "none"
@@ -273,7 +280,8 @@ async def test_members_invalid_arguments_and_credentials_do_not_write(database, 
 async def test_missing_credentials_cannot_prevent_restart(database, tmp_path):
     async with ManageScene(database, tmp_path, overrides={"web_mode": "disabled"}) as scene:
         changed = await scene.admin("model connection add embedding main index")
-        assert "重启" in changed
+        assert "重启" not in changed
+        assert scene.app.models.router.catalog.embedding.model == "index"
         await scene.admin("model search backend tavily")
         before = _saved(scene)
         assert before["embedding"]["provider"] == "openai_compatible"
@@ -291,7 +299,7 @@ async def test_missing_credentials_cannot_prevent_restart(database, tmp_path):
         RESULTS["restart"] = {"saved_without_keys": True, "embedding_dispatched": False}
 
 
-async def test_pending_restart_does_not_mask_bad_search_route(database, tmp_path):
+async def test_live_connection_does_not_mask_bad_search_route(database, tmp_path):
     async with ManageScene(database, tmp_path) as scene:
         await scene.admin("model connection add asr main voice")
         original = _saved(scene)

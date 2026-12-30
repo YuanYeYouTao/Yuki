@@ -12,10 +12,10 @@ def asr_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "asr.protocol",
             "语音识别协议",
-            "显式选择聊天音频或 multipart 转写接口；重启后生效。",
+            "环境转写协议，已配置的独立语音连接优先。",
             value_type="enum",
             choices=get_args(ASRProtocol),
-            mode=ConfigApplyMode.RESTART_REQUIRED,
+            live_settings=True,
             category="asr",
             getter=_field("asr_protocol"),
             settings_fields=("asr_protocol",),
@@ -26,7 +26,11 @@ def asr_config_specs() -> tuple[ConfigSpec, ...]:
                 display,
                 description,
                 value_type=kind,
-                mode=ConfigApplyMode.RESTART_REQUIRED,
+                # Changing the credential destination requires rebuilding the connection.
+                mode=ConfigApplyMode.RESTART_REQUIRED
+                if name == "base_url"
+                else ConfigApplyMode.HOT,
+                live_settings=name != "base_url",
                 category="asr",
                 getter=_field("asr_" + name),
                 settings_fields=("asr_" + name,),
@@ -35,11 +39,11 @@ def asr_config_specs() -> tuple[ConfigSpec, ...]:
                 (
                     "enabled",
                     "语音识别开关",
-                    "自动识别触发回复的语音消息；独立保留，不依赖语音输出。",
+                    "环境语音识别开关，已配置的独立语音连接优先。",
                     "boolean",
                 ),
                 ("base_url", "语音识别地址", "留空时与 API Key 一起复用现有千问连接。", "string"),
-                ("model", "语音识别模型", "使用所选转写接口实际支持的模型。", "string"),
+                ("model", "语音识别模型", "环境语音识别模型，已配置的独立语音连接优先。", "string"),
                 (
                     "timeout_seconds",
                     "语音识别超时",

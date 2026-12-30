@@ -364,6 +364,22 @@ class TaskModelExecutor:
         async with self._priority_condition:
             await self._wait_for_background_idle_locked()
 
+    def set_concurrency(self, limit: int) -> None:
+        """Keep active calls and queued priorities, recheck capacity on the same gate."""
+        self._max_concurrency = limit
+        self._priority_wakeup = asyncio.create_task(self._notify_priority())
+
+    async def _notify_priority(self) -> None:
+        async with self._priority_condition:
+            self._priority_condition.notify_all()
+
+    def update_reflection_settings(self, *, timeout_seconds: float, quiet_seconds: float) -> None:
+        """Future calls choose the new timeout. Re-evaluate any pending quiet interval."""
+        self._self_reflection_timeout_seconds = timeout_seconds
+        if self._self_reflection_quiet_seconds != quiet_seconds:
+            self._self_reflection_quiet_seconds = quiet_seconds
+            self._priority_wakeup = asyncio.create_task(self._notify_priority())
+
     async def _wait_for_background_idle_locked(self) -> None:
         while True:
             remaining = (

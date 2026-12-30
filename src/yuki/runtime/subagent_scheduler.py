@@ -129,6 +129,9 @@ class SubagentScheduler:
                         )
                     )
                 for identity in ids:
+                    # The limit may have changed during the read above.
+                    if len(self.running) >= self.max_concurrency:
+                        break
                     self.running[identity] = asyncio.create_task(
                         self._run(identity), name=f"subagent:{identity}"
                     )

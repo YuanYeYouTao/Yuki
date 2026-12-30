@@ -36,5 +36,6 @@ keywords: 记忆, 记住, 记得吗, 忘了, 你记得我什么, 改一下记忆
 
 ## 相关
 
+- 超级管理员可以让 Yuki 调整 `memory.self_enabled`，控制模型在已有权限内搜索和写入自己的记忆。开关在线生效，关闭会保留旧记录。夜间整理和自省各有自己的开关。
 - 工具：`save_memory`、`edit_memory`、`search_memory`。
 - 每晚的整理见[夜间整理](memory-nightly.md)。原理见[记忆怎样运转](arch-memory.md)。

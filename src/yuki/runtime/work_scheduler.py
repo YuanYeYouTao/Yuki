@@ -54,7 +54,7 @@ class WorkScheduler:
         repository: WorkRepository,
         resume: ResumeWork,
         *,
-        chat_admission_enabled: bool,
+        chat_admission_enabled: bool | Callable[[], bool],
     ) -> None:
         self.repository = repository
         self._resume = resume
@@ -162,7 +162,9 @@ class WorkScheduler:
         """Return the scheduler's current in-memory runtime facts."""
         return {
             "enabled": True,
-            "chat_admission_enabled": self._chat_admission_enabled,
+            "chat_admission_enabled": self._chat_admission_enabled()
+            if callable(self._chat_admission_enabled)
+            else self._chat_admission_enabled,
             "running": self.running,
             "active_scopes": len(self._in_flight),
             "wait_running": self._wait_worker is not None and not self._wait_worker.done(),

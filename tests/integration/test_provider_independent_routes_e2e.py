@@ -1,9 +1,10 @@
 """#976. Private model management with drawing and independent connections.
 
 Failures to distinguish before running:
-* A mixed save redirects drawing or vector traffic before restart, or reports
+* A mixed save leaves drawing or vector traffic waiting for a restart, or reports
   the new image profile as tested without ever dispatching a real request.
-* The first drawing, indexing job or memory search after restart reaches the old
+* A key or vendor swap closes a paid HTTP request before it returns.
+* The first drawing, indexing job or memory search after saving reaches the old
   endpoint, uses the wrong key or model, or the new vector replaces the old one.
 * Removing the explicit image route fails to restore automatic selection, affects
   the vector index, or enables speech transcription that the owner left off.
@@ -16,6 +17,8 @@ Real QQ processing with scripted decisions, local HTTP vendors and a temporary
 workspace. Evidence goes to test-results/phase3/management/independent-*.json.
 """
 
+import asyncio
+import threading
 from contextlib import contextmanager
 
 from sqlalchemy import select
@@ -41,11 +44,12 @@ def _vectors(body):
     return 200, {"data": [{"index": i, "embedding": vector} for i in range(len(body["input"]))]}
 
 
-async def _restart_and_index(scene):
-    await scene.close()
-    await scene.start()
+async def _index(scene):
     runtime = scene.app.memory_embeddings
-    await runtime.start()
+    async with asyncio.timeout(10):
+        while runtime.jobs is None:  # noqa: ASYNC110 - await the new SQLite profile
+            await asyncio.sleep(0.01)
+    await runtime.jobs.reconcile()
     # Run the scheduled batch once without starting a periodic worker.
     settings = scene.app.settings
     worker = MemoryEmbeddingWorker(
@@ -59,7 +63,7 @@ async def _restart_and_index(scene):
     return runtime.profile_id
 
 
-async def test_one_save_switches_drawing_and_reindexes_only_after_restart(
+async def test_one_save_switches_drawing_and_reindexes_in_the_same_application(
     loopback_provider, studio
 ):
     scene, old, manager, answers = studio
@@ -101,15 +105,18 @@ async def test_one_save_switches_drawing_and_reindexes_only_after_restart(
         "dimensions": 2,
         "key": {"line": 2},
     }
+    runtime = scene.app.memory_embeddings
+    await runtime.start()
     (initial,) = await scene.say(
         f"向量用 {old.base_url}，关掉转写\n{FIRST}",
         [apply(connections={"embedding": vector, "asr": {"enabled": False}})],
     )
     assert initial["success"], initial
+    assert initial["effective_state"]["status"] == "applied"
     await scene.say("记住我喜欢喝茶", ["memory add 我喜欢喝茶"])
     old_index = old.base_url, "vectors-a", FIRST, 2
     with dispatch("index", *old_index):
-        original = await _restart_and_index(scene)
+        original = await _index(scene)
     (first,) = await scene.rows(MemoryEmbeddingModel)
     assert first.profile_id == original
     (before,) = await scene.say("查一下连接", ["model inventory"])
@@ -129,25 +136,41 @@ async def test_one_save_switches_drawing_and_reindexes_only_after_restart(
         routes={"image_generation": "art"},
         connections={"embedding": dict(vector, base_url=target, model="vectors-b", dimensions=3)},
     )
-    saved, pending = await scene.say(
-        f"画图和向量都改用 {target}，不改其他设置\n{SECOND}", [change], ["model inventory"]
-    )
+    entered, release = threading.Event(), threading.Event()
+
+    def outstanding(body):
+        entered.set()
+        release.wait(timeout=15)
+        return _vectors(body)
+
+    answers["/embeddings"] = outstanding
+    with dispatch("inflight", *old_index):
+        previous = asyncio.create_task(runtime.doctor())
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            saved, pending = await scene.say(
+                f"画图和向量都改用 {target}，不改其他设置\n{SECOND}", [change], ["model inventory"]
+            )
+        finally:
+            release.set()
+        assert await previous == 2
     assert saved["success"] and not saved["change"]["tested"], saved
-    assert saved["effective_state"]["status"] == "saved_pending_restart"
+    assert saved["effective_state"]["status"] == "applied"
     assert saved["change"]["purposes"]["image_generation"] == {
         "before": [],
         "saved": ["art"],
-        "running": [],
+        "running": ["art"],
     }
-    assert pending["pending_restart"] and pending["running"]["image_generation"] == automatic
+    assert not pending["pending_restart"]
+    assert pending["running"]["image_generation"]["profile"] == "art"
     auto_selection = {"mode": "auto", "profile": automatic["profile"]}
     assert saved["change"]["consumers"]["drawing"] == {
         "before": auto_selection,
         "saved": {"mode": "explicit", "profile": "art"},
-        "running": auto_selection,
+        "running": {"mode": "explicit", "profile": "art"},
     }
     assert pending["saved"]["connection.embedding"]["model"] == "vectors-b"
-    assert pending["running"]["embedding"]["model"] == "vectors-a"
+    assert pending["running"]["embedding"]["model"] == "vectors-b"
 
     async def consume(drawing, color, index, query):
         with dispatch("draw", *drawing):
@@ -163,10 +186,8 @@ async def test_one_save_switches_drawing_and_reindexes_only_after_restart(
     auto = old.base_url, automatic["model"], KEY
     new_index = target, "vectors-b", SECOND, 3
     # None of the search terms match the stored text. Only the vector can find it.
-    await consume(auto, BLUE, old_index, "下午饮品")
-    await scene.app.memory_embeddings.close()
     with dispatch("index", *new_index):
-        current = await _restart_and_index(scene)
+        current = await _index(scene)
     assert current != original
     await consume((target, "canvas", SECOND), GREEN, new_index, "下午饮品")
     active, restored = await scene.say(
@@ -230,8 +251,6 @@ async def test_missing_or_incompatible_vision_keeps_main_then_selects_eligible_p
                 text, [apply(connections={"vision": dict(destination, model="separate")})]
             )
             assert saved["success"] and not other.requests, saved
-            await scene.close()
-            await scene.start()
             chat = scene.answers["/chat/completions"]
             scene.answers["/chat/completions"] = lambda body: (
                 chat_answer(DESCRIPTION) if has_image(body) else chat(body)

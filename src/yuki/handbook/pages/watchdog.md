@@ -27,6 +27,6 @@ keywords: 告警, 报警, 出问题通知, 卡住了, 任务停了, 存储满, �
 
 ## 相关
 
-- 设置：`/ai admin config list watchdog`。`watchdog.check_interval_seconds` 设成 0 就是关。
+- 设置：`/ai admin config list watchdog`。`watchdog.check_interval_seconds` 设成 0 就是关。修改间隔后会立即重新计算下一轮，重新开启无需等旧计时器到期。
 - 查当前状态：在服务器运行 `yuki admin health`。
 - 说明在 `docs/operations/watchdog.zh-CN.md`。

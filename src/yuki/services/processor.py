@@ -707,13 +707,6 @@ class MessageProcessor:
                 runtime_snapshot.conversation_policy().interrupt_autonomous_on_new_message
             ),
         )
-        configure_hook_timeout = getattr(
-            self._event_publisher,
-            "configure_default_timeout",
-            None,
-        )
-        if callable(configure_hook_timeout):
-            configure_hook_timeout(runtime_snapshot.plugins.hook_timeout_seconds)
         # An open floor is not an explicit call: its new Main waits for a quiet
         # window like other implicit sources. Native/prefix/reply/commands stay direct.
         deferred_open = bool(

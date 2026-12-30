@@ -48,10 +48,34 @@ class ImagePreprocessor:
         values = (max_dimension, max_pixels, max_prepared_bytes, gif_max_frames)
         if any(value <= 0 for value in values):
             raise ValueError("image preprocessing limits must be positive")
+        self.encoder = _Encoder(max_dimension, max_pixels, max_prepared_bytes, gif_max_frames)
+
+    def set_limits(self, dimension: int, pixels: int, prepared_bytes: int) -> None:
+        self.encoder = _Encoder(dimension, pixels, prepared_bytes, self.encoder.gif_max_frames)
+
+    def prepare(
+        self,
+        downloaded: DownloadedMedia,
+        *,
+        source: MediaSource,
+        summary_hint: str | None = None,
+        max_frames: int | None = None,
+    ) -> PreparedVisualInput:
+        return self.encoder.prepare(
+            downloaded, source=source, summary_hint=summary_hint, max_frames=max_frames
+        )
+
+
+class _Encoder:
+    """One generation of limits, stable while a Pillow worker prepares the frames."""
+
+    def __init__(
+        self, max_dimension: int, max_pixels: int, max_prepared_bytes: int, gif_max_frames: int
+    ) -> None:
         self._max_dimension = max_dimension
         self._max_pixels = max_pixels
         self._max_prepared_bytes = max_prepared_bytes
-        self._gif_max_frames = min(gif_max_frames, 8)
+        self.gif_max_frames = gif_max_frames
 
     def prepare(
         self,
@@ -87,8 +111,7 @@ class ImagePreprocessor:
                 )
                 if frame_count < 1 or frame_count > _MAX_SOURCE_FRAMES:
                     raise ImagePreprocessingError("too_many_frames", "动画帧数异常")
-                requested_frames = self._gif_max_frames if max_frames is None else max_frames
-                frame_limit = min(max(1, requested_frames), self._gif_max_frames)
+                frame_limit = self.gif_max_frames if max_frames is None else max_frames
                 indices = _sample_indices(frame_count, frame_limit)
                 frames = self._prepare_frames(image, indices, frame_count)
         except ImagePreprocessingError:
