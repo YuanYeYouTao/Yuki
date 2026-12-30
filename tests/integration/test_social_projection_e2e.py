@@ -20,6 +20,8 @@ from yuki.gateway.social import TransportEffectError, TransportReceipt
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.commands.ops_trace import data
+from yuki.social.db_models import SocialOperationModel
+from yuki.social.models import SocialError
 
 
 @pytest.fixture
@@ -31,7 +33,7 @@ def evidence(request):
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2))
 
 
-@pytest.mark.parametrize("outcome", ["direct", "sequence", "lost", "rejected"])
+@pytest.mark.parametrize("outcome", ["direct", "sequence", "quote", "lost", "rejected"])
 async def test_social_confirmed_projection(database, tmp_path, monkeypatch, evidence, outcome):
     env = await scene(database, tmp_path, evidence)
     trigger = env.context.trigger_event_id
@@ -47,6 +49,8 @@ async def test_social_confirmed_projection(database, tmp_path, monkeypatch, evid
     evidence["source_bytes_loaded"] = 0
     lines = ["one"] if outcome == "direct" else ["one", "two", "three", "four"]
     args = {"text": "\n".join(lines)}
+    if outcome == "quote":
+        args["reply_to"] = trigger
     original = env.bot.call_api
     elapsed = []
 
@@ -125,10 +129,74 @@ async def test_social_confirmed_projection(database, tmp_path, monkeypatch, evid
         assert evidence["attempts"] == lines
     loads = evidence["outbound_loads"]
     assert len(loads) == len(set(loads))
-    assert evidence["source_bytes_loaded"] == 0
+    if outcome == "quote":
+        async with database.read_session() as reader:
+            evidence["reply_anchors"] = list(
+                await reader.scalars(
+                    select(ChatEventModel.reply_to_event_id)
+                    .where(ChatEventModel.direction == "outbound")
+                    .order_by(ChatEventModel.id)
+                )
+            )
+        assert evidence["reply_anchors"] == [trigger, None, None, None]
+        # The adapter still needs the original platform/thread from the segments.
+        assert evidence["source_bytes_loaded"] <= evidence["source_bytes"]
+    else:
+        assert evidence["source_bytes_loaded"] == 0
     for delivery, duration in zip(deliveries, evidence["gateway_elapsed"], strict=True):
         assert delivery["transport_seconds"] >= duration
     assert sum(row["transport_seconds"] for row in deliveries) <= evidence["transport_total"]
+
+
+@pytest.mark.parametrize("text", ["one", "one\ntwo"], ids=["direct", "sequence"])
+async def test_delivery_facts_reuses_its_original_plan(
+    database, tmp_path, monkeypatch, evidence, text
+):
+    env = await scene(database, tmp_path, evidence)
+    sent = await env.service.execute("send", {"text": text}, env.context)
+    async with database.read_session() as reader:
+        parent = await reader.get(SocialOperationModel, sent["operation_id"])
+        original = json.loads
+        evidence["plan_decodes"] = 0
+
+        def decode(value, *args, **kwargs):
+            if value == parent.prepared_json:
+                evidence["plan_decodes"] += 1
+            return original(value, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(json, "loads", decode)
+            facts = await env.service.receipts.delivery_facts(
+                reader,
+                sent["operation_id"],
+                conversation_id=env.context.conversation_id,
+                tool_call_id=env.context.call_id,
+                planned_file_parts=None,
+                origin=env.context.origin,
+            )
+    evidence["facts"] = facts
+    assert facts["operation_id"] == sent["operation_id"]
+    assert [part["delivered_text"] for part in facts["parts"]] == text.splitlines()
+    assert [part["event_id"] for part in facts["parts"]] == [
+        part["event_id"] for part in sent.get("parts", [sent])
+    ]
+    assert evidence["plan_decodes"] <= 1
+
+
+@pytest.mark.parametrize("unavailable", ["removed", "other_entry"])
+async def test_quote_requires_original_conversation(database, tmp_path, evidence, unavailable):
+    env = await scene(database, tmp_path, evidence)
+    if unavailable == "removed":
+        source = env.context.trigger_event_id
+        async with database.immediate_session() as writer:
+            await writer.execute(delete(ChatEventModel).where(ChatEventModel.id == source))
+    else:
+        source = (await private_entry(env, env.bot.self_id, "other-entry")).id
+    with pytest.raises(SocialError, match="reply_event_unavailable"):
+        await env.service.execute(
+            "send", {"text": "one", "reply_to": source}, replace(env.context, trigger_event_id=None)
+        )
+    assert not evidence["calls"]
 
 
 @pytest.mark.parametrize("change", ["group_transfer", "private_transfer", "cancel", "cause_only"])

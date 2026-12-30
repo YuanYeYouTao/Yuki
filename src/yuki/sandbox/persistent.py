@@ -286,24 +286,28 @@ class PersistentManager:
             waiter.set()
         return True
 
-    async def wait_result(self, identity: str, *, wait_seconds: float = 4.5) -> dict[str, Any]:
+    async def wait_result(
+        self, identity: str, *, wait_seconds: float = 4.5, pending_output: bool = True
+    ) -> dict[str, Any]:
         """Wait within the socket deadline; observation cancellation leaves the job alive."""
-        result = self.get(identity)
+        result = self.get(identity, pending_output=False)
         if result.get("error") or result.get("status") in TERMINAL:
             return result
+        # This loop owns both receipt delivery and registration. No await separates
+        # the first read from adding the waiter.
         changed = asyncio.Event()
         waiters = self._waiters.setdefault(identity, set())
         waiters.add(changed)
         try:
             async with asyncio.timeout(wait_seconds):
                 while True:
+                    await changed.wait()
                     changed.clear()
-                    result = self.get(identity)
+                    result = self.get(identity, pending_output=False)
                     if result.get("error") or result.get("status") in TERMINAL:
                         return result
-                    await changed.wait()
         except TimeoutError:
-            return self.get(identity)
+            return self.get(identity, pending_output=pending_output)
         finally:
             waiters.discard(changed)
             if not waiters:
@@ -388,10 +392,13 @@ class PersistentManager:
         except (OSError, ValueError, WorkspaceError):
             return {}
 
-    def output(self, identity: str, cursor: int = 0) -> dict[str, Any]:
+    def output(
+        self, identity: str, cursor: int = 0, *, record: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         if type(cursor) is not int or cursor < 0:
             raise ValueError("invalid_cursor")
-        record = self.status_record(identity)
+        if record is None:
+            record = self.status_record(identity)
         end = record.get("output_offset", 0)
         if type(end) is not int or end < 0 or end > 2**60:
             end = 0
@@ -426,12 +433,15 @@ class PersistentManager:
             "truncated": position < end,
         }
 
-    def get(self, identity: str) -> dict[str, Any]:
-        if self.legacy_acp.kind(identity) in ACP_KINDS:
-            return self.legacy_acp.view(identity)
-        row = self.db.execute("SELECT * FROM jobs WHERE id=?", (identifier(identity),)).fetchone()
+    def get(self, identity: str, *, pending_output: bool = True) -> dict[str, Any]:
+        row = self.db.execute(
+            "SELECT state,result,kind FROM jobs LEFT JOIN environment_jobs USING(id) WHERE id=?",
+            (identifier(identity),),
+        ).fetchone()
         if row is None:
             return {"error": "run_not_found"}
+        if row["kind"] in ACP_KINDS:
+            return self.legacy_acp.view(identity)
         result = {
             "run_id": identity,
             **json.loads(row["result"]),
@@ -439,9 +449,12 @@ class PersistentManager:
             "pending": row["state"] in {"queued", "running"},
             "external_untrusted": True,
         }
+        # Observers either wait for a receipt or request their own cursor page.
+        # An error is returned directly, including its original output.
         if (
-            row["state"] not in TERMINAL
-            and self.db.execute("SELECT 1 FROM environment_jobs WHERE id=?", (identity,)).fetchone()
+            row["kind"] is not None
+            and row["state"] not in TERMINAL
+            and (pending_output or result.get("error"))
         ):
             result.update(self.output(identity))
         return result
@@ -1037,7 +1050,7 @@ class PersistentManager:
         result = {
             key: record[key] for key in ("exit_code", "error", "finished_at") if key in record
         }
-        result.update(self.output(identity))
+        result.update(self.output(identity, record=record))
         if not self.finish(identity, record["status"], result):
             return True
         connection = self.connections.pop(identity, None)
@@ -1099,10 +1112,11 @@ class PersistentManager:
 
     async def launch(self, identity: str) -> None:
         row = self.db.execute(
-            "SELECT payload,kind,dispatched FROM jobs JOIN environment_jobs USING(id) WHERE id=?",
+            "SELECT payload,state,kind,dispatched FROM jobs JOIN environment_jobs USING(id) "
+            "WHERE id=?",
             (identity,),
         ).fetchone()
-        if row is None or row["dispatched"] or self.get(identity)["status"] in TERMINAL:
+        if row is None or row["dispatched"] or row["state"] in TERMINAL:
             return
         args = json.loads(row["payload"])
         private = self._secret_envs.pop(identity, None)
@@ -1775,15 +1789,22 @@ class PersistentManager:
 
     async def restore_services(self) -> None:
         for row in self.db.execute("SELECT * FROM environment_services WHERE enabled=1").fetchall():
-            previous = self.get(row["run_id"]) if row["run_id"] else {}
-            if previous.get("pending"):
+            # A previous submission may have yielded. Read the current state here,
+            # without assembling the service's log or its full completion.
+            previous = None
+            if row["run_id"]:
+                job = self.db.execute(
+                    "SELECT state FROM jobs WHERE id=?", (identifier(row["run_id"]),)
+                ).fetchone()
+                previous = job["state"] if job else None
+            if previous in {"queued", "running"}:
                 continue
             if row["next_start"] > time.time():
                 continue
             spec = json.loads(row["spec"])
             if row["run_id"] and (
                 spec["restart"] == "never"
-                or (spec["restart"] == "on-failure" and previous.get("status") == "succeeded")
+                or (spec["restart"] == "on-failure" and previous == "succeeded")
             ):
                 continue
             await self.submit("service", spec, f"service:{uuid4()}", service_name=row["name"])
@@ -1871,9 +1892,11 @@ class PersistentManager:
                         await self.wait_result(identity, wait_seconds=wait_seconds)
                     return self.legacy_acp.query(identity, args.get("cursor"))
                 completion = (
-                    await self.wait_result(identity, wait_seconds=wait_seconds)
+                    await self.wait_result(
+                        identity, wait_seconds=wait_seconds, pending_output=False
+                    )
                     if wait_seconds
-                    else self.get(identity)
+                    else self.get(identity, pending_output=False)
                 )
                 if completion.get("error"):
                     return completion
