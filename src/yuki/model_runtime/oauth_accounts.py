@@ -11,6 +11,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 import tempfile
@@ -18,6 +19,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
+from contextvars import Context
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,10 +31,13 @@ from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
 from cryptography.hazmat.primitives.hashes import SHA256
 
+from yuki.execution_trace.phases import model_detail
 from yuki.llm.base import LLMAuthenticationError, LLMUnavailableError
 from yuki.model_runtime.models import CHATGPT_PLAN_BASE_URL
 from yuki.model_runtime.secrets import read_private_file
 from yuki.workspace.artifact_lock import ArtifactRootLock
+
+logger = logging.getLogger(__name__)
 
 ISSUER = "https://auth.openai.com"
 # OpenAI accepts only the literal loopback address. Nothing listens here: the operator
@@ -95,6 +100,14 @@ def oauth_accounts_path(profile_path: Path) -> Path:
     return profile_path.with_name("model_oauth_accounts.json")
 
 
+# Only registration and issuance metadata survive until the timer fires.
+type _Grant = tuple[str, str, float]
+
+
+def _grant(account: dict[str, Any]) -> _Grant:
+    return account["client_id"], account["subject"], account["expires_at"]
+
+
 class OAuthAccounts:
     """Own every read, refresh and write of the ChatGPT plan credentials."""
 
@@ -105,6 +118,25 @@ class OAuthAccounts:
         # Model commands of the CLI run in a process of their own.
         self._file_lock = ArtifactRootLock(path.parent, f".{path.stem}.lock")
         self._running: set[asyncio.Task[Any]] = set()
+        self._renewals: dict[str, tuple[_Grant, asyncio.TimerHandle]] | None = None
+
+    async def start(self) -> None:
+        """Only the application owner schedules renewals, never standalone clients."""
+        self._renewals = {}
+
+    async def close(self) -> None:
+        pending, self._renewals = self._renewals, None
+        if pending:
+            for _, timer in pending.values():
+                timer.cancel()
+        if self._running:
+            # Let every rotation already in progress reach its atomic write.
+            done = asyncio.gather(*self._running, return_exceptions=True)
+            try:
+                await asyncio.shield(done)
+            except asyncio.CancelledError:
+                await done
+                raise
 
     async def begin(self, label: str) -> str:
         """Start a sign-in and return the address the operator opens in a browser."""
@@ -130,13 +162,15 @@ class OAuthAccounts:
             )
         return await self._to_the_end(self._exchange(label, login, query))
 
-    async def access_token(self, label: str, *, rejected: str | None = None) -> str:
+    async def access_token(
+        self, label: str, *, rejected: str | None = None, model_request: bool = False
+    ) -> str:
         """Return a usable token, refreshing at most once for all concurrent callers.
 
         ``rejected`` is a token OpenAI refused although it had not expired. Every failure
         here is raised before a model request exists, so the caller may use its fallback.
         """
-        return await self._to_the_end(self._current_token(label, rejected))
+        return await self._to_the_end(self._current_token(label, rejected, model_request))
 
     async def sign_out(self, label: str) -> bool:
         """Forget the tokens; return whether OpenAI confirmed the revocation."""
@@ -149,10 +183,13 @@ class OAuthAccounts:
 
     async def _to_the_end[T](self, work: Coroutine[Any, Any, T]) -> T:
         """A cancelled caller must not lose a rotated token between receipt and save."""
+        return await asyncio.shield(self._track(work))
+
+    def _track[T](self, work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         task = asyncio.create_task(work)
         self._running.add(task)
         task.add_done_callback(self._running.discard)
-        return await asyncio.shield(task)
+        return task
 
     @asynccontextmanager
     async def _exclusive(self) -> AsyncIterator[_Document | None]:
@@ -229,6 +266,7 @@ class OAuthAccounts:
                     raise OAuthAccountError("unavailable") from exc
             if saved.get("subject", subject) != subject:
                 raise OAuthAccountError("account_mismatch")
+            self._unschedule(label)
             account = self._granted(granted, {"client_id": client_id, "subject": subject})
             document.accounts[label] = account
             await asyncio.to_thread(self._write, document)
@@ -236,7 +274,55 @@ class OAuthAccounts:
             raise OAuthAccountError("plan_scope_missing")
         return self._view(label, account)
 
-    async def _current_token(self, label: str, rejected: str | None) -> str:
+    def _unschedule(self, label: str) -> None:
+        if self._renewals and (pending := self._renewals.pop(label, None)):
+            pending[1].cancel()
+
+    def _schedule(self, label: str, account: dict[str, Any]) -> None:
+        if self._renewals is None:
+            return
+        grant = _grant(account)
+        pending = self._renewals.get(label)
+        if pending and pending[0] == grant:
+            return
+        self._unschedule(label)
+        delay = account["expires_at"] - REFRESH_MARGIN_SECONDS - time.time()
+        if delay > 0:
+            # Do not pin the turn, model diagnostics or other request context.
+            timer = asyncio.get_running_loop().call_later(
+                delay, self._due, label, context=Context()
+            )
+            self._renewals[label] = grant, timer
+
+    def _due(self, label: str) -> None:
+        if self._renewals and (pending := self._renewals.get(label)):
+            self._track(self._renew(label, pending[0]))
+
+    async def _renew(self, label: str, expected: _Grant) -> None:
+        try:
+            async with self._exclusive() as document:
+                # Another request or process can rotate or revoke while we wait.
+                pending = self._renewals.get(label) if self._renewals else None
+                if not pending or pending[0] != expected:
+                    return
+                self._unschedule(label)
+                if document is None:
+                    return
+                account = document.accounts.get(label, {})
+                if account.get("status") != "active" or _grant(account) != expected:
+                    return
+                remaining = account["expires_at"] - time.time()
+                if remaining > REFRESH_MARGIN_SECONDS:
+                    # The timer uses a monotonic clock, the grant uses wall time.
+                    self._schedule(label, account)
+                elif remaining > 0:
+                    await self._refresh(document, label, account)
+        except Exception as exc:  # noqa: BLE001
+            # No consumer awaits this task. Report the category without the issuer's
+            # payload or exception text. The next request rechecks the account.
+            logger.warning("plan_renewal_failed category=%s", type(exc).__name__)
+
+    async def _current_token(self, label: str, rejected: str | None, model_request: bool) -> str:
         async with self._exclusive() as document:
             account = document.accounts.get(label, {}) if document is not None else {}
             if document is None or account.get("status") != "active":
@@ -244,28 +330,38 @@ class OAuthAccounts:
                     "ChatGPT plan account needs sign-in",
                     diagnostics={"oauth": account.get("status", "signed_out")},
                 )
+            if (
+                account["expires_at"] - REFRESH_MARGIN_SECONDS <= time.time()
+                or account["access_token"] == rejected
+            ):
+                self._unschedule(label)
+                with model_detail("authorization_refresh"):
+                    account = await self._refresh(document, label, account)
+            if model_request:
+                self._schedule(label, account)
             token: str = account["access_token"]
-            if account["expires_at"] - REFRESH_MARGIN_SECONDS > time.time() and token != rejected:
-                return token
-            try:
-                async with httpx.AsyncClient(timeout=30) as client:
-                    response = await self._token_request(
-                        client,
-                        grant_type="refresh_token",
-                        client_id=account["client_id"],
-                        refresh_token=account["refresh_token"],
-                    )
-                body = response.json()
-            except (httpx.HTTPError, ValueError) as exc:
-                raise LLMUnavailableError(
-                    "ChatGPT plan token refresh is unavailable", diagnostics={"oauth": "refresh"}
-                ) from exc
-            if response.is_success:
-                account = self._granted(body, account)
-                document.accounts[label] = account
-                await asyncio.to_thread(self._write, document)
-                token = account["access_token"]
-                return token
+            return token
+
+    async def _refresh(
+        self, document: _Document, label: str, account: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Caller owns the cross-process lock through rotation and durable save."""
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await self._token_request(
+                    client,
+                    grant_type="refresh_token",
+                    client_id=account["client_id"],
+                    refresh_token=account["refresh_token"],
+                )
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise LLMUnavailableError(
+                "ChatGPT plan token refresh is unavailable", diagnostics={"oauth": "refresh"}
+            ) from exc
+        if response.is_success:
+            account = self._granted(body, account)
+        else:
             error = body.get("error") if isinstance(body, dict) else None
             code = error.get("code") if isinstance(error, dict) else error
             if code not in TERMINAL_REFRESH_ERRORS:
@@ -273,16 +369,20 @@ class OAuthAccounts:
                     "ChatGPT plan token refresh was refused",
                     diagnostics={"oauth": "refresh", "http_status": response.status_code},
                 )
-            document.accounts[label] = self._without_tokens(account, "needs_login")
-            await asyncio.to_thread(self._write, document)
+            account = self._without_tokens(account, "needs_login")
+        document.accounts[label] = account
+        await asyncio.to_thread(self._write, document)
+        if account["status"] != "active":
             raise LLMAuthenticationError(
-                "ChatGPT plan account needs sign-in", diagnostics={"oauth": "needs_login"}
+                "ChatGPT plan account needs sign-in", diagnostics={"oauth": account["status"]}
             )
+        return account
 
     async def _revoke(self, label: str) -> bool:
         async with self._exclusive() as document:
             if document is None or label not in document.accounts:
                 raise OAuthAccountError("unknown_account")
+            self._unschedule(label)
             account = document.accounts[label]
             confirmed = False
             if "refresh_token" in account:
@@ -321,7 +421,7 @@ class OAuthAccounts:
     @staticmethod
     def _granted(body: dict[str, Any], account: dict[str, Any]) -> dict[str, Any]:
         """Replace the rotating values together; an absent scope keeps the last grant."""
-        scopes = body["scope"].split() if body.get("scope") else account.get("scopes", [])
+        scopes = body["scope"].split() if "scope" in body else account.get("scopes", [])
         return {
             "client_id": account["client_id"],
             "subject": account["subject"],

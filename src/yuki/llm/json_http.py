@@ -9,6 +9,7 @@ import time
 from abc import abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, cast
 
 import httpx
@@ -122,7 +123,20 @@ class _ObservedBody(httpx.AsyncByteStream):
         await self.stream.aclose()
 
 
-async def _observe_request(name: str, info: dict[str, Any]) -> None:
+async def _observe_request(
+    start: float, sample: dict[str, float], name: str, info: dict[str, Any]
+) -> None:
+    # A followed redirect can inherit the original callback after its response hook.
+    if "headers" in sample:
+        return
+    # httpcore's connection events have no request in info and may describe a
+    # connection to a proxy. Never retain the address, stream or exception.
+    if name.endswith(".connect_tcp.started"):
+        sample["tcp_start"] = time.perf_counter() - start
+        return
+    if name.endswith(".connect_tcp.complete"):
+        sample["tcp_connected"] = time.perf_counter() - start
+        return
     # httpcore shares the POST extensions with a proxy CONNECT. Only the POST
     # tells us when we began writing to the model and waiting for its headers.
     if name.endswith(".send_request_headers.started"):
@@ -132,13 +146,7 @@ async def _observe_request(name: str, info: dict[str, Any]) -> None:
     else:
         return
     request = info.get("request")
-    if request is None or request.method != b"POST":
-        return
-    # A followed redirect can inherit this callback after the response hook
-    # already consumed the original sample.
-    timing = request.extensions.get("yuki_timing")
-    if timing is not None:
-        start, sample = timing
+    if request is not None and request.method == b"POST":
         sample[stage] = time.perf_counter() - start
 
 
@@ -200,7 +208,7 @@ class JSONHTTPProvider(LLMProvider):
     def request_path(model: str) -> str:
         return "chat/completions"
 
-    async def _authorize(self, request: httpx.Request) -> None:
+    async def _authorize(self, request: httpx.Request, *, model_request: bool = False) -> None:
         """Attach a credential that must be current when the request is dispatched."""
 
     def _decode(self, response: httpx.Response) -> tuple[Any, LLMError | None]:
@@ -319,10 +327,31 @@ class JSONHTTPProvider(LLMProvider):
         if response is not None:
             await record_http_response(response)
 
+    async def _send_attempt(self, request: httpx.Request) -> httpx.Response:
+        phases = current_model_phases.get()
+        if phases is None:
+            return await self._client.send(request)
+        sample: dict[str, float] = {}
+        phases.http_seconds.append(sample)
+        start = time.perf_counter()
+        trace = partial(_observe_request, start, sample)
+        request.extensions.setdefault("trace", trace)
+        request.extensions["yuki_timing"] = start, sample
+        try:
+            response = await self._client.send(request)
+            sample["body_complete"] = time.perf_counter() - start
+            return response
+        finally:
+            # A 401 or transport retry reuses this prepared request. Only remove
+            # our own callback, including when no response hook ran.
+            if request.extensions.get("trace") is trace:
+                del request.extensions["trace"]
+            request.extensions.pop("yuki_timing", None)
+
     async def _post(  # noqa: C901, PLR0912
         self, prepared: _PreparedHTTP, *, retry: bool = False
     ) -> tuple[httpx.Response, Any]:
-        await self._authorize(prepared.request)
+        await self._authorize(prepared.request, model_request=True)
         async with trace_span("provider", prepared.metadata(self.protocol)):
             # Keep the real permission/budget fence immediately before HTTP dispatch.
             with model_detail("attempt_dispatch_preparation"):
@@ -343,16 +372,7 @@ class JSONHTTPProvider(LLMProvider):
             completion_tokens: int | None = None
             try:
                 with model_detail("transport"):
-                    # Only model attempts, never file transfers sharing the same client.
-                    if phases is not None:
-                        sample: dict[str, float] = {}
-                        phases.http_seconds.append(sample)
-                        prepared.request.extensions.setdefault("trace", _observe_request)
-                        start = time.perf_counter()
-                        prepared.request.extensions["yuki_timing"] = start, sample
-                    response = await self._client.send(prepared.request)
-                    if phases is not None:
-                        sample["body_complete"] = time.perf_counter() - start
+                    response = await self._send_attempt(prepared.request)
                 try:
                     body, rejection = self._decode(response)
                 except ValueError as exc:
