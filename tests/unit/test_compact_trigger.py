@@ -3,7 +3,11 @@
 from dataclasses import replace
 
 import pytest
-from tests.support.work_compaction_capacity_helpers import _runtime, _session
+from tests.support.work_compaction_capacity_helpers import (
+    _runtime,
+    _session,
+    assert_recovered_owner,
+)
 from tests.unit.test_current_context_compaction import _append_public, _public_context
 
 from yuki.domain.messages import (
@@ -132,7 +136,7 @@ async def test_invalid_soft_checkpoint_preserves_recovery_request_and_does_not_e
     chain = execution.state.transcript.chain_id
     original = execution.state.transcript.entries()
     prepared = await execution.prepare_request(0, (), WebMode.DISABLED)
-    assert prepared.request.messages == original
+    assert_recovered_owner(prepared.request.messages, original, control)
     assert prepared.sequence.origin is DispatchOrigin.WORK_RECOVERY
     assert prepared.request.request_chain_id == chain == execution.state.transcript.chain_id
     assert control.tools_started == 0

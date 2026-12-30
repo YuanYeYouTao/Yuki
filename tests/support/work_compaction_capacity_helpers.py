@@ -1,5 +1,6 @@
 """Capacity replacement preserves original input and paired execution facts."""
 
+import json
 from dataclasses import replace
 
 from tests.conftest import build_harness, make_settings
@@ -76,6 +77,23 @@ async def _session(database, tmp_path, *, worker=False):
     control.session = session
     await session.restore(TurnTranscript(initial))
     return control, session, initial
+
+
+def assert_recovered_owner(entries, original, control):
+    """Only the activation's first owner update may follow the paid prefix."""
+    assert entries[:-1] == original
+    update = entries[-1]
+    assert update.role == "user"
+    state = json.loads(
+        update.content.strip().removeprefix("<runtime_context>").removesuffix("</runtime_context>")
+    )
+    assert state.pop("current_time")
+    assert state == {
+        "state_scope": "current_activation",
+        "state": control.current["state"],
+        "work_id": control.current["id"],
+        "goal": control.current["goal"],
+    }
 
 
 def _grow(transcript):
