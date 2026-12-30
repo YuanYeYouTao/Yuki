@@ -805,8 +805,9 @@ async def test_waiting_reads_do_not_grow_with_the_persons_delegations(bridge, pe
             waited = await other.tool_outcome("wait", {"for": [{"run": record}]}, f"w-{label}")
             assert waited.ok, waited
             counts["wait"] = len(seen)
-            changed = [item for item in seen if "work_descendants" in item[0]]
             identity = other.current["id"]
+            # Capture the ownership lookup by its two actual inputs, in either traversal order.
+            ownership = next(item for item in seen if record in item[1] and identity in item[1])
             row = await other.repository.get(identity)
             await other.repository.transition(
                 other.lease, identity, row["revision"], "waiting_external"
@@ -815,8 +816,8 @@ async def test_waiting_reads_do_not_grow_with_the_persons_delegations(bridge, pe
         seen.clear()
         assert await waiting.deliver_due() == 1
         counts["tick"] = len(seen)
-        changed += [item for item in seen if "requested_runs" in item[0]]
-        return record, counts, {"wait": changed[0], "tick": changed[1]}
+        tick = next(item for item in seen if "requested_runs" in item[0])
+        return record, counts, {"wait": ownership, "tick": tick}
 
     engine = database.engine.sync_engine
     event.listen(engine, "before_cursor_execute", capture)

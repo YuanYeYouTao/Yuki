@@ -62,8 +62,10 @@ async def inspect_checkpoint(control, transcript):
         raw = await reader.scalar(select(journal.c.payload_json).where(journal.c.work_id == owner))
         owned = set(await reader.scalars(select(refs.c.sha256).where(refs.c.work_id == owner)))
     manifest = json.loads(raw)
-    held = set(manifest.pop("held"))
-    assert held == await ProtocolStore(database).reads(manifest)
+    cold = ProtocolStore(database)
+    held = await cold.reads(manifest)
+    unindexed = {k: v for k, v in manifest.items() if k not in {"held", "indirect_refs"}}
+    assert held == await cold.reads(unindexed)
     assert held | set(manifest["file_media"]) <= owned
     restored = await restore(control)
     assert restored.chain_id == transcript.chain_id

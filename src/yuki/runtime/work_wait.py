@@ -344,16 +344,19 @@ class WorkWaitRepository:
                 .where(waits.c.work_id == work_id, waits.c.status == "active")
                 .values(status="cancelled", updated=now)
             )
-            watermark = int(
-                await session.scalar(
-                    select(func.max(ChatEventModel.id)).where(
-                        ChatEventModel.canonical_conversation_id == lease.conversation_id,
-                    )
-                )
-                or 0
-            )
+            watermark = None
             for condition in normalized:
                 if condition["kind"] in {"conversation", "plugin_event"}:
+                    if watermark is None:
+                        watermark = int(
+                            await session.scalar(
+                                select(func.max(ChatEventModel.id)).where(
+                                    ChatEventModel.canonical_conversation_id
+                                    == lease.conversation_id,
+                                )
+                            )
+                            or 0
+                        )
                     condition["after_event_id"] = watermark
                 elif condition["kind"] == "question":
                     # The answer may have entered this very mailbox while the

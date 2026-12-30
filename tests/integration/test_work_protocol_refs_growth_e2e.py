@@ -187,11 +187,16 @@ async def test_waiting_loop_holds_only_its_current_journal(database, tmp_path):
     progress = (await store.hydrate(final["manifest"]))["metadata"]["progress"]
     resumes = [link for link in progress["chain_links"] if link["reason"] == "business_resume"]
     assert len(resumes) == WAKES
-    # G5: a manifest without ``held`` derives the same set from its fields.
-    legacy = {key: value for key, value in final["manifest"].items() if key != "held"}
-    assert await store.reads(legacy) == set(final["manifest"]["held"])
+    # G5: the unindexed reader derives the same set from the original fields.
+    legacy = {
+        key: value
+        for key, value in final["manifest"].items()
+        if key not in {"held", "indirect_refs"}
+    }
+    held = await store.reads(final["manifest"])
+    assert await store.reads(legacy) == held
     # G2/G4: refs are exactly the current journal's objects and media.
-    assert final["owned"] == set(final["manifest"]["held"]) | set(final["manifest"]["file_media"])
+    assert final["owned"] == held | set(final["manifest"]["file_media"])
     # G1: linear or better; a quadratic series quadruples when the wakes double.
     half = next(sample for sample in samples if sample["wakes"] == checkpoints[-2])
     assert final["held_bytes"] * half["wakes"] <= 1.25 * half["held_bytes"] * WAKES, samples

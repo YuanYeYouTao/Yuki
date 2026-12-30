@@ -469,7 +469,9 @@ class WorkJournal:
         if model_route is not None:
             manifest["model_route"] = model_route
         payload = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
-        async with self.objects.verified_files() as digests:
+        held = await self.objects.reads(manifest)
+        required = held | blobs.keys() if blobs else held
+        async with self.objects.verified_files(required) as digests:
             objects_ready = time.perf_counter()
             collect_phase_metrics(journal_preparation_seconds=objects_ready - started)
             # Sample ownership together with the journal it protects, under the
@@ -494,9 +496,9 @@ class WorkJournal:
             # The reference difference: objects the replaced journal read and this one
             # does not. Media blobs keep their own owners.
             released = (
-                await self.objects.reads(json.loads(retained)) - set(manifest["held"])
+                tuple(await self.objects.reads(json.loads(retained)) - held)
                 if retained is not None
-                else set()
+                else ()
             )
             preflight = time.perf_counter()
             collect_phase_metrics(journal_preflight_seconds=preflight - objects_ready)
@@ -556,7 +558,7 @@ class WorkJournal:
                 # Input append can race the prepare-reader. Keep active Work media
                 # refs until archive/privacy cleanup; a paired save is not ownership.
                 await self.objects.publish_refs(session, work_id, prepared_objects)
-                await self.objects.release_refs(session, work_id, tuple(sorted(released)))
+                await self.objects.release_refs(session, work_id, released)
                 values = dict(
                     work_id=work_id,
                     chain_id=transcript.chain_id,

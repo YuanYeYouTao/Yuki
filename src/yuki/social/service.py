@@ -25,6 +25,7 @@ from yuki.conversation.canonical_db_models import (
 )
 from yuki.domain.conversations import ConversationScope
 from yuki.execution_trace.phases import model_detail
+from yuki.execution_trace.recorder import record_confirmed_delivery
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.gateway.social import (
     TransportEffectError,
@@ -1902,6 +1903,7 @@ class SocialService:
             await self._record_work_delivery(current)
             return await self._receipt_result(current, context)
         if local:
+            await record_confirmed_delivery(receipt.operation_id, appended.event.id)
             result = await self._receipt_result(settlement.result(), context)
             if illustration is not None:
                 result["emoji"] = illustration
@@ -2162,8 +2164,6 @@ class SocialService:
                 raise
         else:
             if appended is not None:
-                from yuki.execution_trace.recorder import record_confirmed_delivery
-
                 await record_confirmed_delivery(
                     operation_id, appended.event.id, transport_seconds=transport_seconds
                 )

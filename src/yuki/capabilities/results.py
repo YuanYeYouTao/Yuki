@@ -303,7 +303,13 @@ class ToolResultBudgeter:
         # Archiving research does not hide a result which already fits. Keep
         # its projection and the separately persisted source.
         if not item_overflow and not character_overflow:
-            rendered = json.dumps(payload, ensure_ascii=False, default=str)
+            # The successful archive already holds this exact projection. Only
+            # an archive error changes the payload after the first encoding.
+            rendered = (
+                text
+                if artifact_id is not None
+                else json.dumps(payload, ensure_ascii=False, default=str)
+            )
             if self._max_characters is None or len(rendered) <= self._max_characters:
                 return BudgetedToolResult(
                     text=MediaResultText(rendered, result.images if result.ok else ()),

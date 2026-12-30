@@ -49,7 +49,7 @@ from yuki.runtime.work_source import (
     parse_work_source,
     takes_messages,
 )
-from yuki.runtime.work_tree import budget_root_id, descendants
+from yuki.runtime.work_tree import ancestors, budget_root_id
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
 from yuki.runtime.work_wait_schema import waits
 from yuki.sandbox.db_models import SandboxTaskRunModel
@@ -1966,12 +1966,16 @@ class WorkControl:
             .scalar_subquery()
         )
         target = func.coalesce(run_work, identity)
+        # Walk from the named Work (or command owner), independent of past siblings.
+        lineage = ancestors(target, include_self=True).order_by(None)
         async with self.repository.database.read_session() as reader:
             return bool(
                 await reader.scalar(
                     select(
                         or_(
-                            target.in_(descendants(self.current["id"], include_self=True)),
+                            lineage.where(
+                                lineage.selected_columns.id == self.current["id"]
+                            ).exists(),
                             WorkQueries.native_access(self.source)
                             .where(
                                 work.c.id == target,

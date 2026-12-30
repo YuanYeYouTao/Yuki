@@ -13,7 +13,6 @@ import os
 import shutil
 import tempfile
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -38,7 +37,6 @@ from yuki.runtime.protocol_schema import objects, refs, usage
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_schema_v1 import work
 
-_IDENTITY_CACHE_ENTRIES = 1024
 _GC_BRANCH_ROWS = 64  # Each of the two branches selects at most this many candidates per pass.
 #: An unowned object younger than this is kept (a Work may re-publish it).
 GC_GRACE_SECONDS = 86400.0
@@ -116,10 +114,9 @@ class ProtocolStore:
         self.database = database
         self.policy = policy or WorkStorageRuntimeConfig()
         self._policy_source = policy_source
-        self.prepared_refs: set[str] = set()
         self.prepared_sizes: dict[str, int] = {}
         self._prepared_sources: dict[str, Callable[[], bytes]] = {}
-        self._identities: OrderedDict[str, FileIdentity] = OrderedDict()
+        self._identities: dict[str, FileIdentity] = {}
         self._records: WeakKeyDictionary[
             ChatMessage | FunctionCallOutput, dict[RenderingHints, tuple[str, int]]
         ] = WeakKeyDictionary()
@@ -154,10 +151,9 @@ class ProtocolStore:
 
     async def put_bytes(self, content: bytes) -> str:
         digest = hashlib.sha256(content).hexdigest()
-        if digest not in self.prepared_refs:
+        if digest not in self.prepared_sizes:
             async with timed_lock(self._lock, "protocol"):
                 await _finish_thread(self._publish, digest, content)
-        self.prepared_refs.add(digest)
         self.prepared_sizes[digest] = len(content)
         self._prepared_sources[digest] = lambda: content
         return digest
@@ -175,7 +171,6 @@ class ProtocolStore:
         variants = self._records.setdefault(record, {})
         if hints in variants:
             digest, size = variants[hints]
-            self.prepared_refs.add(digest)
             self.prepared_sizes[digest] = size
         else:
             digest = await self.put(self._encoded_record(record))
@@ -229,12 +224,10 @@ class ProtocolStore:
             if hashlib.sha256(content).hexdigest() != digest or self._identity(target) != identity:
                 raise ValueError("work_protocol_object_corrupt")
         self._identities[digest] = identity
-        self._identities.move_to_end(digest)
-        if len(self._identities) > _IDENTITY_CACHE_ENTRIES:
-            self._identities.popitem(last=False)
         return identity
 
     def _verify_prepared(self, digests: tuple[str, ...]) -> None:
+        verified = {}
         for digest in digests:
             try:
                 identity = self._verify(digest)
@@ -249,6 +242,10 @@ class ProtocolStore:
                 identity = self._verify(digest)
             if identity[2] != self.prepared_sizes[digest]:
                 raise ValueError("work_protocol_object_corrupt")
+            verified[digest] = identity
+        # Retain exactly this publication's file identities. A fixed-size LRU
+        # evicts every unchanged prefix entry when a full scan exceeds its size.
+        self._identities = verified
 
     def _publish(self, digest: str, content: bytes) -> None:
         target = self._path(digest)
@@ -285,7 +282,6 @@ class ProtocolStore:
 
     def _reuse(self, stored: StoredSnapshot) -> None:
         snapshot, digest, size = stored
-        self.prepared_refs.add(digest)
         self.prepared_sizes[digest] = size
         self._prepared_sources[digest] = partial(_json_bytes, snapshot)
 
@@ -374,28 +370,32 @@ class ProtocolStore:
             "metadata_ref": metadata_ref,
             "file_media": payload.get("file_media", []),
         }
-        # Every protocol object this manifest reads besides media blobs, which keep
-        # their own retention. A later journal releases what it no longer holds.
-        manifest["held"] = sorted(await self._reads(manifest, progress))
+        # The transcript already records its ordered references. Only index
+        # additional dependencies hidden behind the metadata object.
+        indirect = await self._indirect_refs(progress)
+        direct = self._direct_refs(manifest) if indirect else set()
+        manifest["indirect_refs"] = [d for d in dict.fromkeys(indirect) if d not in direct]
         return manifest
 
     async def reads(self, manifest: dict[str, Any]) -> set[str]:
-        """The protocol objects ``manifest`` reads besides media blobs.
-
-        A manifest saved before ``held`` existed derives the same set from its fields.
-        """
+        """Objects read by this journal. Media blobs retain their own owners."""
         if manifest.get("format") != "protocol_objects_v1":
             return set()  # An inline journal reads no protocol object.
         if "held" in manifest:
             return set(manifest["held"])
-        metadata = await self.get(manifest["metadata_ref"])
-        return await self._reads(manifest, metadata.get("progress", {}))
+        found = self._direct_refs(manifest)
+        if "indirect_refs" in manifest:
+            found.update(manifest["indirect_refs"])
+        else:
+            metadata = await self.get(manifest["metadata_ref"])
+            found.update(await self._indirect_refs(metadata.get("progress", {})))
+        return found
 
-    async def _reads(self, manifest: dict[str, Any], progress: dict[str, Any]) -> set[str]:
+    @staticmethod
+    def _direct_refs(manifest: dict[str, Any]) -> set[str]:
         transcript = manifest["transcript"]
         found = {
             *transcript["items"],
-            *progress.get("model_observation_refs", ()),
             manifest["pending_ref"],
             manifest["metadata_ref"],
         }
@@ -404,10 +404,15 @@ class ProtocolStore:
             found.update(continuation)
         elif continuation:
             found.add(continuation)
+        return found
+
+    async def _indirect_refs(self, progress: dict[str, Any]) -> list[str]:
+        found = list(progress.get("model_observation_refs", ()))
         previous = (progress.get("context_compaction") or {}).get("previous_protocol_ref")
         if previous:
             # An unfinished compaction can still restore the chain it replaces.
-            found |= {previous, *await self.reads(await self.get(previous))}
+            found.append(previous)
+            found.extend(sorted(await self.reads(await self.get(previous))))
         return found
 
     async def hydrate(self, manifest: dict[str, Any]) -> dict[str, Any]:
@@ -465,12 +470,16 @@ class ProtocolStore:
         }, segments
 
     @asynccontextmanager
-    async def verified_files(self) -> AsyncIterator[tuple[str, ...]]:
+    async def verified_files(
+        self, required: set[str] | None = None
+    ) -> AsyncIterator[tuple[str, ...]]:
         """Hold the GC fence from file verification through the publisher's commit."""
         async with timed_lock(self._lock, "protocol"):
             published = False
             try:
-                digests = tuple(sorted(self.prepared_refs))
+                # Failed saves can leave preparations unrelated to the next
+                # journal. Publish only what its original reader can reach.
+                digests = tuple(d for d in self.prepared_sizes if required is None or d in required)
                 if digests:
                     await _finish_thread(self._verify_prepared, digests)
                 yield digests
@@ -480,7 +489,6 @@ class ProtocolStore:
                 # (e.g. the pre-compaction chain). Retain their bounded metadata
                 # after failure, but never keep transient encoded bytes for retries.
                 if published:
-                    self.prepared_refs.clear()
                     self.prepared_sizes.clear()
                 self._prepared_sources.clear()
 

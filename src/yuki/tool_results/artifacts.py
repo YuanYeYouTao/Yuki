@@ -29,7 +29,7 @@ from yuki.persistence.models import (
     ToolArtifactModel,
 )
 from yuki.tool_results.access import ArtifactAccess, ArtifactRead
-from yuki.tool_results.json_length import escaped_character_length, json_character_count
+from yuki.tool_results.json_length import json_character_count, json_string_prefix
 
 _PRIVATE_MEDIA_TYPE = "application/x-yuki-prepared-images"
 
@@ -813,27 +813,19 @@ def _string_page(
 
     from yuki.capabilities.results import artifact_page_size
 
-    reference = page(0)
-    reference["next_offset"] = None
-    if not text_mode:
-        reference["truncated"] = False
-    fixed = cast(int, artifact_page_size(reference)) - 4 - (0 if text_mode else 5)
-    used = best = 0
-    terminal = offset + len(fragment) == total
-    for length, character in enumerate(fragment, 1):
-        used += escaped_character_length(character)
-        end = offset + length
-        metadata = (len(str(end)) if end < total else 4) + (
-            0 if text_mode else (4 if end < total else 5)
-        )
-        if fixed + used + metadata <= max_characters:
-            best = length
-        integer_metadata = len(str(end)) + (0 if text_mode else 4)
-        floor = min(integer_metadata, 4 + (0 if text_mode else 5)) if terminal else integer_metadata
-        if fixed + used + floor > max_characters:
-            break
+    # A null cursor and the final truncated flag can make the last page smaller
+    # than its predecessor. Only integer-cursor pages grow monotonically.
+    if offset + len(fragment) == total:
+        terminal = page(len(fragment))
+        if _fits_json_budget(terminal, max_characters):
+            return terminal
+    fixed = cast(int, artifact_page_size(page(0))) - len(str(offset))
+    best = min(
+        json_string_prefix(fragment, max_characters - fixed, cursor_offset=offset),
+        max(0, total - offset - 1),
+    )
     result = page(best)
-    if not _fits_json_budget(result, max_characters) or (best == 0 and offset < total):
+    if best == 0 and (offset < total or not _fits_json_budget(result, max_characters)):
         if text_mode:
             return _artifact_error(
                 "artifact_budget_too_small",
