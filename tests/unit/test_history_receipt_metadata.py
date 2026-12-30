@@ -17,7 +17,7 @@ from yuki.social.service import SocialContext
 
 def missing_receipt_source():
     source_id, destination_id, operation_id = (str(uuid4()) for _ in range(3))
-    operation = SimpleNamespace(
+    operation = SocialOperationModel(
         id=operation_id,
         action="send_message",
         source_turn_id="original-turn",
