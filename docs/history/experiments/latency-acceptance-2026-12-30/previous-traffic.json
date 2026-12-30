@@ -1,0 +1,109 @@
+{
+  "counts": {
+    "ended_confirmed": 6,
+    "no_send_without_confirmation": 4,
+    "other_attempts": 12,
+    "other_bridge": 0,
+    "other_calls": 0,
+    "other_main": 12,
+    "other_repeat": 0,
+    "other_tool_no_phase": 0,
+    "receipts": 12,
+    "search_attempts": 12,
+    "search_bridge": 4,
+    "search_calls": 4,
+    "search_main": 8,
+    "search_repeat": 0,
+    "search_tool_no_phase": 0,
+    "turns": 10,
+    "unconfirmed_search_calls": 1
+  },
+  "summary": {
+    "other": {
+      "covered_pct": {
+        "n": 3,
+        "p50": 83.87,
+        "p95": 84.265
+      },
+      "first_s": {
+        "n": 3,
+        "p50": 6.851,
+        "p95": 55.701
+      },
+      "last_s": {
+        "n": 3,
+        "p50": 8.882,
+        "p95": 58.037
+      },
+      "main_s": {
+        "n": 3,
+        "p50": 5.773,
+        "p95": 44.72
+      },
+      "outside_s": {
+        "n": 3,
+        "p50": 1.078,
+        "p95": 10.981
+      }
+    },
+    "search": {
+      "bridge_s": {
+        "n": 3,
+        "p50": 11.953,
+        "p95": 19.353
+      },
+      "covered_pct": {
+        "n": 3,
+        "p50": 90.603,
+        "p95": 92.905
+      },
+      "first_s": {
+        "n": 3,
+        "p50": 34.228,
+        "p95": 46.96
+      },
+      "last_s": {
+        "n": 3,
+        "p50": 37.03,
+        "p95": 60.739
+      },
+      "main_s": {
+        "n": 3,
+        "p50": 16.067,
+        "p95": 23.194
+      },
+      "outside_s": {
+        "n": 3,
+        "p50": 4.413,
+        "p95": 6.208
+      }
+    },
+    "single_send": {
+      "covered_pct": {
+        "n": 2,
+        "p50": 84.068,
+        "p95": 84.265
+      },
+      "first_s": {
+        "n": 2,
+        "p50": 6.358,
+        "p95": 6.851
+      },
+      "last_s": {
+        "n": 2,
+        "p50": 7.373,
+        "p95": 8.882
+      },
+      "main_s": {
+        "n": 2,
+        "p50": 5.346,
+        "p95": 5.773
+      },
+      "outside_s": {
+        "n": 2,
+        "p50": 1.012,
+        "p95": 1.078
+      }
+    }
+  }
+}

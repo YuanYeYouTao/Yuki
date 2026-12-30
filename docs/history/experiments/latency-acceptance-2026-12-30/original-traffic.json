@@ -1,0 +1,28 @@
+{
+  "counts": {
+    "ended_confirmed": 4,
+    "receipts": 12,
+    "search_attempts": 20,
+    "search_bridge": 0,
+    "search_calls": 5,
+    "search_incomplete": 4,
+    "search_main": 15,
+    "search_repeat": 0,
+    "search_tool_no_phase": 5,
+    "turns": 4
+  },
+  "summary": {
+    "search": {
+      "first_s": {
+        "n": 4,
+        "p50": 99.307,
+        "p95": 179.174
+      },
+      "last_s": {
+        "n": 4,
+        "p50": 107.897,
+        "p95": 184.645
+      }
+    }
+  }
+}
