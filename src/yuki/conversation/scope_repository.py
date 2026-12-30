@@ -258,7 +258,7 @@ class ConversationScopeRepository:
                 trigger = await session.get(ChatEventModel, trigger_id)
                 current_event = _event_record(trigger) if trigger is not None else None
             events = tuple(bodies[event_id] for event_id in pending if event_id in bodies)
-            references = source.capture(through)
+            source_ids = source.capture(through)
             self.projections.remember_history_source(state.id, source)
             return ConversationPromptSnapshot(
                 scope=state,
@@ -267,11 +267,11 @@ class ConversationScopeRepository:
                 checkpoint_kind=checkpoint.selected_summary_kind if checkpoint else None,
                 checkpoint_revision=checkpoint.revision if checkpoint else 0,
                 effective_coverage=coverage,
-                raw_tail_end_event_id=source.raw_tail(through),
+                raw_tail_end_event_id=source_ids.tail,
                 prompt_source_revision=conversation.prompt_source_revision,
                 projection=projection,
                 source=source,
-                references=references,
+                source_ids=source_ids,
                 current_event=current_event,
                 frozen_prefix=reusable.fragments if reusable is not None else None,
             )

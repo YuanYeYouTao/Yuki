@@ -93,10 +93,10 @@ def test_failed_candidate_keeps_pending_until_original_committed_head():
     # Mere rendering and a later append never promote an unsubmitted candidate.
     source.extend((_event(5, at),), through_event_id=5)
     assert source.pending(5) == (1, 2, 3, 4, 5)
-    assert tuple(captured.event_ids) == (1, 2, 3, 4)
+    assert tuple(captured) == (1, 2, 3, 4)
     assert source.reconcile(_projection(candidate))
     assert source.pending(5) == (4, 5)
-    assert tuple(captured.event_ids) == (1, 2, 3, 4)
+    assert tuple(captured) == (1, 2, 3, 4)
 
 
 def test_appended_event_delta_excludes_the_current_input():
@@ -149,7 +149,7 @@ def test_unsubmitted_non_tail_current_does_not_replace_the_full_raw_group_index(
     )
     assert [ids for ids, _ in later] == [(1,), (2,), (3,)]
     assert frozen.extend_history(later, singles).items == _original((*rows, added), frozen, 4).items
-    assert captured_pending == (1, 2, 3) and tuple(earlier.event_ids) == (1, 2, 3)
+    assert captured_pending == (1, 2, 3) and tuple(earlier) == (1, 2, 3)
     # Reusing the older capture after the owner appends is byte-for-byte stable.
     assert (
         source.render(

@@ -5,14 +5,15 @@ from __future__ import annotations
 import sys
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass, fields, replace
-from datetime import date, datetime, timedelta
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from yuki.conversation.frozen_fragments import EventFragment
 from yuki.conversation.projections import ProjectionConflict
-from yuki.event_prompt import ChatEventPromptRenderer, EventPromptIndex, EventPromptReferences
+from yuki.event_prompt import MAIN_HISTORY_GROUP_SPAN, ChatEventPromptRenderer
 from yuki.persistence.repository_records import EventRecord
 from yuki.time.formatting import local_datetime, stored_utc
 
@@ -22,30 +23,44 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class _RawEvent:
-    row: EventRecord
     key: tuple[str, tuple[str, ...], str, str, int | None]
     utc: datetime
     day: date
     visible: bool
 
 
-_RECORD_FIELDS = fields(EventRecord)
+@dataclass(frozen=True, slots=True, eq=False)
+class CapturedEventIds(Collection[int]):
+    """The exact prefix of the append-only raw index visible in this read."""
+
+    _ids: list[int]
+    _positions: dict[int, int]
+    _end: int
+    tail: int
+
+    def __iter__(self) -> Iterator[int]:
+        return islice(self._ids, self._end)
+
+    def __len__(self) -> int:
+        return self._end
+
+    def __contains__(self, value: object) -> bool:
+        return isinstance(value, int) and self._positions.get(value, self._end) < self._end
 
 
-def _metadata_size(item: _RawEvent) -> int:
+def _metadata_size(event_id: int, item: _RawEvent) -> int:
     # Count per-row retained objects once inside the row. Shared strings across
     # different rows are conservatively counted again, without an O(N) global
     # deduplication set on the append path.
     values = (
         item,
-        item.row,
+        event_id,
         item.key,
         item.key[1],
         *item.key,
         *item.key[1],
         item.utc,
         item.day,
-        *(getattr(item.row, field.name) for field in _RECORD_FIELDS),
     )
     seen: set[int] = set()
     size = 0
@@ -60,9 +75,26 @@ def _continues(first: _RawEvent, last: _RawEvent, current: _RawEvent) -> bool:
     return (
         first.key == current.key
         and last.utc <= current.utc
-        and first.utc <= current.utc <= first.utc + timedelta(minutes=5)
+        and first.utc <= current.utc <= first.utc + MAIN_HISTORY_GROUP_SPAN
         and first.day == current.day
     )
+
+
+def _group_span(
+    ids: Sequence[int], answered: int, through: int, current: int | None
+) -> tuple[int, int]:
+    """First ID and size after clipping to this capture and excluding its trigger.
+
+    This group has at least the fresh, unanswered member being rendered. A
+    regrouped window may already omit the trigger, even inside its ID range.
+    """
+    start = bisect_left(ids, answered) if ids[0] < answered else 0
+    end = bisect_right(ids, through) if ids[-1] > through else len(ids)
+    anchor = ids[start]
+    if current is not None and anchor <= current <= ids[end - 1]:
+        if ids[bisect_left(ids, current, start, end)] == current:
+            return ids[start + 1] if anchor == current else anchor, end - start - 1
+    return anchor, end - start
 
 
 class PromptHistorySource:
@@ -86,7 +118,6 @@ class PromptHistorySource:
         self._self_name = self_name
         self.scanned_through = after_event_id
         self._after_event_id = after_event_id
-        self.references = EventPromptIndex()
         self._metadata: list[_RawEvent] = []
         self._positions: dict[int, int] = {}
         self._raw_ids: list[int] = []
@@ -100,7 +131,7 @@ class PromptHistorySource:
         self._group_bytes = 0
         self._published = projection.fragments if projection is not None else None
         self._compacted = projection is not None and projection.selected_summary_kind == "compact"
-        self._answered_through = 0
+        self._answers: list[int] = []
         self._timezone = timezone
 
     @property
@@ -109,7 +140,6 @@ class PromptHistorySource:
         return (
             self._metadata_bytes
             + self._group_bytes
-            + self.references.estimated_bytes
             + sum(
                 sys.getsizeof(value)
                 for value in (
@@ -122,14 +152,16 @@ class PromptHistorySource:
                     self._groups,
                     self._group_of,
                     self._visible_ids,
+                    self._answers,
                     self._pending,
                 )
             )
         )
 
-    def raw_tail(self, through_event_id: int) -> int:
+    def capture(self, through_event_id: int) -> CapturedEventIds:
         end = bisect_right(self._raw_ids, through_event_id)
-        return self._raw_ids[end - 1] if end else self._after_event_id
+        tail = self._raw_ids[end - 1] if end else self._after_event_id
+        return CapturedEventIds(self._raw_ids, self._positions, end, tail)
 
     def reconcile(self, projection: ProjectionSnapshot | None) -> bool:
         """Apply only newly observed committed chunks, never candidate membership."""
@@ -153,22 +185,11 @@ class PromptHistorySource:
 
     def extend(self, rows: tuple[EventRecord, ...], *, through_event_id: int) -> None:
         renderer = ChatEventPromptRenderer(self_name=self._self_name, timezone=self._timezone)
-        metadata = []
         for row in rows:
             if row.id in self._positions:
                 continue
             visible = bool(renderer.event_content(row))
             item = _RawEvent(
-                replace(
-                    row,
-                    content="",
-                    segments=(),
-                    visual_summary="",
-                    audio_transcript="",
-                    mentioned_user_ids=(),
-                    mentioned_person_ids=(),
-                    external_payload=None,
-                ),
                 renderer.group_identity(row),
                 stored_utc(row.occurred_at),
                 local_datetime(row.occurred_at, self._timezone).date(),
@@ -177,13 +198,14 @@ class PromptHistorySource:
             self._positions[row.id] = len(self._metadata)
             self._raw_ids.append(row.id)
             self._metadata.append(item)
-            self._metadata_bytes += _metadata_size(item) + sys.getsizeof(len(self._metadata) - 1)
-            metadata.append(item.row)
+            self._metadata_bytes += _metadata_size(row.id, item) + sys.getsizeof(
+                len(self._metadata) - 1
+            )
             if not visible:
                 continue
             self._visible_ids.append(row.id)
-            if row.direction == "outbound":
-                self._answered_through = row.id
+            if self._compacted and row.direction == "outbound":
+                self._answers.append(row.id)
             if self._published is None or row.id not in self._published.event_ids:
                 self._pending[row.id] = None
             if self._groups:
@@ -199,7 +221,6 @@ class PromptHistorySource:
                 self._groups.append([row.id])
                 self._group_bytes += sys.getsizeof(self._groups[-1])
             self._group_of[row.id] = len(self._groups) - 1
-        self.references.extend(metadata)
         self.scanned_through = max(self.scanned_through, through_event_id)
 
     def _at(self, event_id: int) -> _RawEvent:
@@ -228,11 +249,6 @@ class PromptHistorySource:
             ),
         )
 
-    def capture(
-        self, through_event_id: int, *, extra_events: Iterable[EventRecord] = ()
-    ) -> EventPromptReferences:
-        return self.references.capture(through_event_id=through_event_id, extra_events=extra_events)
-
     def _excluded_groups(  # noqa: C901
         self, current_event_id: int | None, through_event_id: int
     ) -> dict[int, tuple[int, ...]]:
@@ -250,7 +266,7 @@ class PromptHistorySource:
         passed = False
         for position in range(start, len(self._metadata)):
             item = self._metadata[position]
-            event_id = item.row.id
+            event_id = self._raw_ids[position]
             if event_id > through_event_id:
                 break
             if event_id == current_event_id:
@@ -287,36 +303,38 @@ class PromptHistorySource:
         # holes. Each was frozen on its own (the trigger, an interjection, Yuki's
         # line), so a hole Yuki has since answered keeps that boundary instead of
         # joining a neighbouring hole; newer rows group as ordinary history.
-        answered = self._answered_through if self._compacted else 0
+        reply_end = bisect_right(self._answers, through_event_id)
+        answered = self._answers[reply_end - 1] if reply_end else 0
+        previous: Sequence[int] | None = None
         selected: dict[int, tuple[int, list[int]]] = {}
         for event_id in fresh:
             number = self._group_of.get(event_id)
             if number is None:
                 continue
-            ids = overrides.get(event_id)
-            if ids is None:
-                group = self._groups[number]
-                ids = tuple(
-                    member
-                    for member in group[: bisect_right(group, through_event_id)]
-                    if member != current_event_id
-                )
-            # Answered holes stay singletons under their own IDs; the rest of a
-            # group starts at its first remaining member, keeping event order.
-            ids = (event_id,) if event_id < answered else ids[bisect_left(ids, answered) :]
-            anchor, count = ids[0], len(ids)
-            _, chosen = selected.setdefault(anchor, (count, []))
+            if event_id < answered:
+                selected[event_id] = (1, [event_id])
+                continue
+            group = overrides.get(event_id, self._groups[number])
+            if group is not previous:
+                anchor, count = _group_span(group, answered, through_event_id, current_event_id)
+                _, chosen = selected.setdefault(anchor, (count, []))
+                previous = group
             chosen.append(event_id)
         grouped: list[EventFragment] = []
         singles: list[EventFragment] = []
         for _, (count, selected_ids) in sorted(selected.items()):
-            selected_rows = tuple(fresh[key] for key in selected_ids)
-            if len(selected_rows) == count:
-                batches, individual = renderer.main_agent_history_views(selected_rows)
+            if count > 1 and len(selected_ids) == count:
+                batches, individual = renderer.main_agent_history_views(
+                    fresh[key] for key in selected_ids
+                )
                 grouped.extend((keys, message) for _, keys, message in batches)
                 singles.extend((keys, message) for _, keys, message in individual)
             else:
-                for row in selected_rows:
+                # Singletons and holes have no neighbours left to group.
+                for key in selected_ids:
+                    row = fresh[key]
+                    if row.event_kind == "external_event":
+                        continue
                     message = renderer.reference_message(row)
                     if (message.content or "").strip():
                         fragment = ((row.id,), message)

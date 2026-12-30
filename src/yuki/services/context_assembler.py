@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 
     from yuki.conversation.projections import ProjectionSnapshot
     from yuki.conversation.prompt_history import PromptHistorySource
-    from yuki.event_prompt import EventPromptReferences
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +102,6 @@ class _HistoryPromptWindow:
     read_version: ConversationReadVersion | None = None
     projection: ProjectionSnapshot | None = None
     source: PromptHistorySource | None = None
-    references: EventPromptReferences | None = None
     current_event: EventRecord | None = None
     raw_tail_end_event_id: int = 0
     frozen_prefix: FrozenFragments | None = None
@@ -166,12 +164,12 @@ class ContextAssembler:
         current_override: ChatMessage | None = None,
         projection_scope: str = "",
     ) -> AssembledContext:
-        source, references = snapshot.source, snapshot.references
-        assert source is not None and references is not None
+        source = snapshot.source
+        assert source is not None
         current_id = current_event.id if current_event is not None else None
         grouped, individual = source.render(
             snapshot.recent,
-            through_event_id=references._through,
+            through_event_id=snapshot.raw_tail_end_event_id,
             current_event_id=current_id,
         )
         frozen = snapshot.frozen_prefix
@@ -528,15 +526,14 @@ class ContextAssembler:
                 loaded.scope.generation,
                 loaded.scope.starts_after_event_id,
                 loaded.prompt_source_revision,
-                loaded.references.event_ids
-                if loaded.references is not None
+                loaded.source_ids
+                if loaded.source_ids is not None
                 else tuple(event.id for event in loaded.raw_events),
                 selected_summary_text=loaded.checkpoint_text,
                 selected_summary_coverage=loaded.effective_coverage,
             ),
             projection=loaded.projection,
             source=loaded.source,
-            references=loaded.references,
             current_event=loaded.current_event,
             raw_tail_end_event_id=loaded.raw_tail_end_event_id,
             frozen_prefix=loaded.frozen_prefix,

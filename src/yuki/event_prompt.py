@@ -7,10 +7,8 @@ material (quoted bodies, attachment indexes, voice prompts) never enters it.
 
 from __future__ import annotations
 
-import sys
-from bisect import bisect_right
-from collections.abc import Iterable, Iterator, Set
-from dataclasses import dataclass, replace
+from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from yuki.domain.audio import transcript_context
@@ -18,7 +16,7 @@ from yuki.domain.messages import ChatMessage, sanitize_display_name, sanitize_in
 from yuki.persistence.repository_records import EventRecord
 from yuki.time.formatting import local_datetime, local_iso, stored_utc
 
-_MAIN_HISTORY_GROUP_SPAN = timedelta(minutes=5)
+MAIN_HISTORY_GROUP_SPAN = timedelta(minutes=5)
 
 
 def proactive_message_label(row: EventRecord) -> str | None:
@@ -39,142 +37,6 @@ def prompt_origin_class(row: EventRecord) -> str:
     if row.direction == "outbound" and row.origin == "plugin_background":
         return "plugin_proactive"
     return "ordinary"
-
-
-class EventPromptIndex:
-    """One source epoch's append-only reference metadata, owned by its projection."""
-
-    def __init__(self, events: Iterable[EventRecord] = ()) -> None:
-        self._rows: dict[int, tuple[int, EventRecord]] = {}
-        self._ordered: list[EventRecord] = []
-        self._sorted_ids: list[int] = []
-        self._maximum_id = 0
-        self._nested_bytes = 0
-        self.extend({row.id: row for row in events}.values())
-
-    @property
-    def estimated_bytes(self) -> int:
-        """Owned reference-index containers; source metadata rows are counted once by its owner."""
-        return self._nested_bytes + sum(
-            sys.getsizeof(value)
-            for value in (
-                self,
-                self.__dict__,
-                self._rows,
-                self._ordered,
-                self._sorted_ids,
-            )
-        )
-
-    def extend(self, events: Iterable[EventRecord]) -> None:
-        """Add new metadata. Normal warm callers append IDs above their captured H.
-
-        Older missing dependencies belong in capture(extra_events=...), so they
-        do not change already captured references on the warm path.
-        """
-        for row in sorted(events, key=lambda event: event.id):
-            if row.id in self._rows:
-                continue
-            ordinal = len(self._ordered)
-            entry = ordinal, row
-            self._rows[row.id] = entry
-            self._nested_bytes += sys.getsizeof(entry)
-            self._ordered.append(row)
-            self._sorted_ids.insert(bisect_right(self._sorted_ids, row.id), row.id)
-            self._maximum_id = max(self._maximum_id, row.id)
-
-    def capture(
-        self,
-        *,
-        through_event_id: int | None = None,
-        extra_events: Iterable[EventRecord] = (),
-    ) -> EventPromptReferences:
-        through = self._maximum_id if through_event_id is None else through_event_id
-        base = EventPromptReferences(
-            self,
-            len(self._ordered),
-            through,
-            bisect_right(self._sorted_ids, through),
-            None,
-        )
-        return base.with_events(extra_events)
-
-
-@dataclass(frozen=True, slots=True)
-class EventPromptReferences:
-    """A fixed H/ordinal view; later owner appends cannot change its answers."""
-
-    _index: EventPromptIndex
-    _cutoff: int
-    _through: int
-    _base_count: int
-    _extra: EventPromptIndex | None
-
-    def get(self, event_id: int) -> EventRecord | None:
-        if event_id > self._through:
-            return None
-        if self._extra is not None:
-            extra = self._extra._rows.get(event_id)
-            if extra is not None:
-                return extra[1]
-        found = self._index._rows.get(event_id)
-        return found[1] if found is not None and found[0] < self._cutoff else None
-
-    @property
-    def event_ids(self) -> Set[int]:
-        return _ReferenceIds(self)
-
-    def with_events(self, events: Iterable[EventRecord]) -> EventPromptReferences:
-        additions = tuple(events)
-        if not additions:
-            return self
-        previous = self._extra._ordered if self._extra is not None else ()
-        overlay = EventPromptIndex((*previous, *additions))
-        return EventPromptReferences(
-            self._index,
-            self._cutoff,
-            self._through,
-            self._base_count,
-            overlay,
-        )
-
-    def iter_events(self) -> Iterator[EventRecord]:
-        """Iterate only this capture's metadata; never iterate a live owner dict."""
-        for ordinal in range(self._cutoff):
-            original = self._index._ordered[ordinal]
-            row = self.get(original.id)
-            if row is not None:
-                yield row
-        if self._extra is not None:
-            for row in self._extra._ordered:
-                base = self._index._rows.get(row.id)
-                if row.id <= self._through and (base is None or base[0] >= self._cutoff):
-                    yield row
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class _ReferenceIds(Set[int]):
-    references: EventPromptReferences
-
-    def __contains__(self, value: object) -> bool:
-        return isinstance(value, int) and self.references.get(value) is not None
-
-    def __iter__(self) -> Iterator[int]:
-        return (row.id for row in self.references.iter_events())
-
-    def __len__(self) -> int:
-        refs = self.references
-        extra = 0
-        if refs._extra is not None:
-            for row in refs._extra._ordered:
-                base = refs._index._rows.get(row.id)
-                if row.id <= refs._through and (base is None or base[0] >= refs._cutoff):
-                    extra += 1
-        return refs._base_count + extra
-
-    @classmethod
-    def _from_iterable[T](cls, values: Iterable[T]) -> Set[T]:
-        return frozenset(values)
 
 
 def self_mention_content(row: EventRecord, content: str, self_name: str) -> str:
@@ -285,7 +147,7 @@ class ChatEventPromptRenderer:
                 group_start_utc is not None
                 and group_last_utc is not None
                 and group_last_utc <= occurred_utc
-                and group_start_utc <= occurred_utc <= group_start_utc + _MAIN_HISTORY_GROUP_SPAN
+                and group_start_utc <= occurred_utc <= group_start_utc + MAIN_HISTORY_GROUP_SPAN
                 and group_local_day == local_day
             )
             if group_ids and previous_key == group_key and within_group_span:

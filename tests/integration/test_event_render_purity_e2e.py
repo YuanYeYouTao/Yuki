@@ -426,7 +426,7 @@ async def test_cause_envelopes_name_only_event_ids_across_space_rename(database,
         )
         _, individual = snapshot.source.render(
             snapshot.raw_events,
-            through_event_id=snapshot.references._through,
+            through_event_id=snapshot.raw_tail_end_event_id,
             current_event_id=None,
         )
         return {ids[0]: message.content or "" for ids, message in individual}
@@ -446,9 +446,7 @@ async def test_cause_envelopes_name_only_event_ids_across_space_rename(database,
     assert after == before
     relay_line, plugin_line = before[relay.event.id], before[proactive.event.id]
     assert f"|转达:#{request.event.id}>RELAYED_LINE" in relay_line, relay_line
-    assert f"｜主动消息｜由外部事件 #{external.event.id} 触发]\n" in plugin_line, (
-        plugin_line
-    )
+    assert f"｜主动消息｜由外部事件 #{external.event.id} 触发]\n" in plugin_line, plugin_line
     for line in (relay_line, plugin_line):
         assert "RENAMED_SPACE" not in line and "weather" not in line and "来自群" not in line
 
