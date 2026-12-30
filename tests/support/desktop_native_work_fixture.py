@@ -103,6 +103,7 @@ class DesktopNativeWorkScenario:
         self.delegation_id = None
         self.operation_id = None
         self.finish_phase = 0
+        self.get_tasks_call_id = None
         self.responded = set()
         self.prompt_ready = asyncio.Event()
         self.peer = None
@@ -198,10 +199,20 @@ class DesktopNativeWorkScenario:
             completion = json.loads(task.completion_json)
         self.finish_phase += 1
         if self.finish_phase == 1:
-            return call("get_tasks", {"id": self.delegation_id})
+            query = call("get_tasks", {"id": self.delegation_id})
+            self.get_tasks_call_id = query.tool_calls[0].id
+            return query
         if self.finish_phase == 2:
-            assert operation.id in (request.messages[-1].content or "") or any(
-                isinstance(item, FunctionCallOutput) and operation.id in item.output
+            # Work inputs can follow the receipt. Only this lookup proves the result was read.
+            assert any(
+                message.role == "tool"
+                and message.tool_call_id == self.get_tasks_call_id
+                and operation.id in (message.content or "")
+                for message in reversed(request.messages)
+            ) or any(
+                isinstance(item, FunctionCallOutput)
+                and item.call_id == self.get_tasks_call_id
+                and operation.id in item.output
                 for item in request.continuation_items
             )
             return call(
