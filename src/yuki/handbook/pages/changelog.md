@@ -6,7 +6,7 @@ keywords: 更新日志, 更新了什么, 这次更新, 新功能, 新版本, 改
 ---
 ## 做什么
 
-列出她这一版的全部改动，和代码仓库里的 `CHANGELOG.md` 是同一份。“未发布”的意思是：改动已经在正在运行的程序里，只是还没定版本号。
+这里用的是代码仓库的 `CHANGELOG.md`，列出这一版的更新和早期版本的摘要。标有“未发布”的改动还没定版本号。
 
 ## 怎么说
 
@@ -19,4 +19,4 @@ keywords: 更新日志, 更新了什么, 这次更新, 新功能, 新版本, 改
 
 ## 更早的版本
 
-看某一版的全部内容，打开 https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1 ，把最后的版本号换掉。没有单独发布页的，在 https://github.com/YuanYeYouTao/Yuki/blob/main/CHANGELOG.md 里找。那时的功能有些后来删掉了，现在有什么以手册其他页为准。
+看某一版的全部内容，打开 https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.2 ，把最后的版本号换掉。没有单独发布页的，在 https://github.com/YuanYeYouTao/Yuki/blob/main/CHANGELOG.md 里找。那时的功能有些后来删掉了，现在有什么以手册其他页为准。

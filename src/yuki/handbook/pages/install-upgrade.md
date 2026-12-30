@@ -45,4 +45,4 @@ keywords: 安装, 部署, 升级, 更新, 一键更新, 更新清单, 更新回�
 
 ## 相关
 
-详细步骤在 `docs/install.md` 和 `docs/upgrade-4.2.1.md`。重新配置：`yuki setup`。每一版改了什么，见[更新日志](changelog.md)。
+详细步骤在 `docs/install.md` 和 `docs/upgrade-4.2.2.md`。重新配置：`yuki setup`。每一版改了什么，见[更新日志](changelog.md)。

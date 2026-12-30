@@ -1,4 +1,4 @@
-<!-- release-baseline: version=4.2.1 schema=0187 -->
+<!-- release-baseline: version=4.2.2 schema=0191 -->
 
 中文（默认） · [English](README.en.md)
 
@@ -17,7 +17,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue" alt="AGPL-3.0-only License"></a>
 </p>
 
-[安装](#安装) · [桌面客户端](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [使用帮助](docs/help.md) · [4.2.1 更新说明](docs/releases/v4.2.1.md)
+[安装](#安装) · [桌面客户端](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [使用帮助](docs/help.md) · [4.2.2 更新说明](docs/releases/v4.2.2.md)
 
 <p>QQ 交流群 <code>1049765710</code></p>
 
@@ -31,15 +31,16 @@ Yuki 是一个开源、自己部署的 superagent，工作能力非常强。御�
 
 <p align="center"><img src="img/showcase/send.gif" alt="在 Yuki Desktop 里给 Yuki 发消息，她回复" width="735"></p>
 
-## 4.2.1 有什么新功能
+## 4.2.2 有什么新功能
 
-- **私聊就能配模型。** 超级管理员可以直接说“把夜间整理换到新连接，聊天主备都别动”，也能调 API 或 ChatGPT 订阅的思考档位，改完再问她哪些设置已经生效。
-- **能画图、改图，也能学做事的方法。** 给她参考图，接上画图 API 就能改。教她按你的格式写周报，还能把这套做法存成技能。想知道某个功能怎么用，她可以查自己的随包手册。
-- **电脑可以单独授权互传文件。** 对方能放入和取回 `Yuki-Received` 里的所有文件，无需把 Agent 或整台电脑交给对方。
+- **联网搜索和读网页可以分开选。** 超级管理员可以私聊说“用 DeepSeek 搜索，读网页直接打开，聊天模型别动”。几项互不依赖的查询，Yuki 可以同时做。
+- **中断后接着发。** 一条回复分成几段发出时，重启后她会逐段核对原回执，接着处理还没发的部分。平台没给准信的那一段会保留为未知，避免重复发送。
+- **少等几步。** 多人同时用时，个人页面只刷新相关变化。模型连接可以复用。普通对话中，Yuki 决定说完了、整批消息也已确认送达时，就能省去最后一次模型调用。
+- **能查自己电脑上的 Codex 额度。** 连接器升级到 0.10.15 后，私聊问“我这台电脑的 Codex 额度什么时候重置？”Yuki 自己使用的 ChatGPT 订阅另查官方用量页。
 
-**一键更新。** 在支持此功能的 Desktop 上为当前连接开启授权，私聊说“看看有哪些版本能更新，只升级连接器”。也能一次选多项。Yuki 会按项返回进度和实际结果。更新托管的服务端需要超级管理员权限。
+**从 4.2.1 升级**，先保存正在做的工作并备份。数据库从 `0187` 升至 `0191`，旧版 Desktop 仍可连接。
 
-[全部 PR 和新功能](docs/releases/v4.2.1.md) · [从 4.2.0 升级](docs/upgrade-4.2.1.md) · [Plugin API 10.0 迁移](docs/plugin-development/api-10.0-migration.md)
+[全部 PR 和新功能](docs/releases/v4.2.2.md) · [从 4.2.1 升级](docs/upgrade-4.2.2.md) · [桌面端下载](https://github.com/Institute-of-Agent-Life/Yuki-Desktop/releases)
 
 ## 干活
 
