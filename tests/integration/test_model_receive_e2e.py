@@ -9,6 +9,9 @@ Failures to exercise before changing transport instrumentation:
 * Concurrent requests inherit each other's timings. Credentials or body data leak.
 * A shared client's video upload or cleanup is counted as another model dispatch.
   Failure before headers fabricates timings or shifts the following attempt.
+* Proxy CONNECT is taken for the POST. HTTPX starts reading before a complete
+  upload and that is mislabeled as acceptance. A caller's trace gets overwritten.
+* A fully received, invalid SSE and a broken HTTP transport are indistinguishable.
 """
 
 import asyncio
@@ -32,6 +35,7 @@ from tests.integration.test_chatgpt_plan_e2e import (
     _signed_in,
 )
 from tests.integration.test_model_fallback_chain_e2e import _refused_url, _Upstream
+from tests.integration.test_model_transport_failure_e2e import _RefusingProxy, _serve
 from tests.support.one_api_vendor import OneApiVendor
 
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatVideo
@@ -39,6 +43,8 @@ from yuki.execution_trace.db_models import ExecutionTraceEntryModel as Entry
 from yuki.execution_trace.recorder import TraceRecorder, trace_span
 from yuki.model_runtime.models import ModelCapability
 from yuki.services.commands.ops_trace import data
+
+_POST_STAGES = ("write_start", "read_start", "headers", "first_body", "body_complete")
 
 
 @pytest.fixture(autouse=True)
@@ -69,14 +75,9 @@ async def _phases(database, case):
         attempts = row["http_seconds"]
         assert len(attempts) == row["physical_attempt_count"]
         for attempt in attempts:
-            if attempt:
-                assert 0 <= attempt["headers"] <= row["nested_seconds"]["transport"]
-            if "first_body" in attempt:
-                assert (
-                    attempt["headers"]
-                    <= attempt["first_body"]
-                    <= row["nested_seconds"]["transport"]
-                )
+            observed = [attempt[k] for k in _POST_STAGES if k in attempt]
+            boundaries = [0, *observed, row["nested_seconds"]["transport"]]
+            assert boundaries == sorted(boundaries)
     return records
 
 
@@ -120,6 +121,59 @@ async def test_failed_connect_before_headers(database):
     assert not failed and "first_body" in success
 
 
+async def test_refused_tunnel_does_not_start_model_write(database, monkeypatch):
+    proxy = _RefusingProxy([403], 0)
+    server, port = await _serve(proxy.handle)
+    async with server:
+        for key in ("HTTPS_PROXY", "https_proxy"):
+            monkeypatch.setenv(key, f"http://127.0.0.1:{port}")
+        executor = _executor(database, None, _backup(f"https://localhost:{port}/v1"))
+        async with trace_span("turn", {}, recorder=TraceRecorder(database)):
+            error, response = await _outcome(executor)
+        await executor.close()
+    assert error is not None and response is None and proxy.connects == ["403"]
+    (row,) = await _phases(database, "proxy")
+    assert row["http_seconds"] == [{}]
+
+
+async def test_existing_transport_trace_is_preserved(database, monkeypatch):
+    events = []
+    build = httpx.AsyncClient.build_request
+
+    async def observe(name, info):
+        events.append(name)
+
+    def with_trace(client, *args, **kwargs):
+        request = build(client, *args, **kwargs)
+        request.extensions["trace"] = observe
+        return request
+
+    monkeypatch.setattr(httpx.AsyncClient, "build_request", with_trace)
+    async with _Upstream(CHAT_ONLY_RESPONSES) as url:
+        executor = _executor(database, None, _backup(url))
+        async with trace_span("turn", {}, recorder=TraceRecorder(database)):
+            error, response = await _outcome(executor)
+        await executor.close()
+    assert error is None and response.content == "backup"
+    assert "http11.send_request_headers.started" in events
+    (row,) = await _phases(database, "caller-trace")
+    (attempt,) = row["http_seconds"]
+    assert set(attempt) == {"headers", "first_body", "body_complete"}
+
+
+async def test_cut_response_leaves_body_unfinished(database):
+    upstream = _Upstream("cut")
+    async with upstream as url:
+        executor = _executor(database, None, _backup(url))
+        async with trace_span("turn", {}, recorder=TraceRecorder(database)):
+            error, response = await _outcome(executor)
+        await executor.close()
+    assert error is not None and response is None and upstream.requests == 1
+    (row,) = await _phases(database, "cut")
+    (attempt,) = row["http_seconds"]
+    assert set(attempt) == set(_POST_STAGES) - {"body_complete"}
+
+
 async def test_plan_refresh_and_same_request_retry(database, monkeypatch, tmp_path):
     async with _openai(monkeypatch, (401, "unauthorized"), _answer(_message("ok"))) as server:
         accounts = await _signed_in(server, tmp_path)
@@ -136,7 +190,7 @@ async def test_plan_refresh_and_same_request_retry(database, monkeypatch, tmp_pa
     (row,) = await _phases(database, "refresh")
     assert row["nested_seconds"]["authorization"] >= 2 * server.token_delay
     assert len(row["http_seconds"]) == 2
-    assert all(set(item) == {"headers", "first_body"} for item in row["http_seconds"])
+    assert all(set(item) == set(_POST_STAGES) for item in row["http_seconds"])
 
 
 async def test_concurrent_api_calls(database, monkeypatch, tmp_path):
@@ -154,7 +208,7 @@ async def test_concurrent_api_calls(database, monkeypatch, tmp_path):
     for row in records:
         assert "authorization" not in row["nested_seconds"]
         (sample,) = row["http_seconds"]
-        assert set(sample) == {"headers", "first_body"}
+        assert set(sample) == set(_POST_STAGES)
 
 
 @pytest.mark.parametrize("case", ["empty", "truncated", "cancel"])
@@ -188,4 +242,5 @@ async def test_missing_or_interrupted_body(database, monkeypatch, tmp_path, case
     (row,) = await _phases(database, case)
     (sample,) = row["http_seconds"]
     assert ("first_body" in sample) == (case != "empty")
+    assert ("body_complete" in sample) == (case != "cancel")
     assert row["outcome"] != "success"

@@ -23,6 +23,8 @@ from yuki.domain.messages import (
     NativeToolType,
     ResponseCitation,
 )
+from yuki.execution_trace.phases import ModelPhases, current_model_phases, switch_model_phase
+from yuki.execution_trace.recorder import record_trace, trace_span
 from yuki.llm.base import (
     LLMAuthenticationError,
     LLMError,
@@ -116,7 +118,7 @@ class NativeSearchBridge:
             await media_io(self.state.access, key, result)
         return result
 
-    async def _search(self, request: WebSearchRequest) -> WebSearchResponse:  # noqa: C901, PLR0912
+    async def _search(self, request: WebSearchRequest) -> WebSearchResponse:
         if callable(self.provider):
             self.provider = self.provider()
         started = time.perf_counter()
@@ -149,11 +151,29 @@ class NativeSearchBridge:
             tools=(),
             native_tools=(NativeToolDefinition(NativeToolType.WEB_SEARCH),),
         )
+        # Bridge calls bypass the Main executor and its slot. Own the observations
+        # of this search only, after cache lookup and the original budget admission.
+        phases = ModelPhases(started=started, changed=started)
+        phases.switch("provider")
+        token = current_model_phases.set(phases)
+        try:
+            async with trace_span("model", {}, record_start=False):
+                return await self._invoke(self.provider, request, model_request, started)
+        finally:
+            current_model_phases.reset(token)
+
+    async def _invoke(  # noqa: C901, PLR0912
+        self,
+        provider: LLMProvider,
+        request: WebSearchRequest,
+        model_request: ChatRequest,
+        started: float,
+    ) -> WebSearchResponse:
         attempts = ProviderAttemptCounter()
         token = current_provider_attempts.set(attempts)
         try:
             try:
-                response = await self.provider.complete(model_request)
+                response = await provider.complete(model_request)
             except asyncio.CancelledError:
                 await self._record(None, attempts, started=started, error_category="CancelledError")
                 raise
@@ -185,6 +205,7 @@ class NativeSearchBridge:
                 raise WebSearchError("search_failed", "原生搜索请求失败") from exc
         finally:
             current_provider_attempts.reset(token)
+        switch_model_phase("response_preparation")
         if response.tool_calls:
             await self._record(
                 response, attempts, started=started, error_category="unexpected_tools"
@@ -296,8 +317,6 @@ class NativeSearchBridge:
         error_category: str | None = None,
         failure: LLMError | None = None,
     ) -> None:
-        if self.invocations is None:
-            return
         diagnostic_usage = failure.diagnostics.get("usage") if failure is not None else None
         diagnostic_usage = diagnostic_usage if isinstance(diagnostic_usage, dict) else {}
 
@@ -305,50 +324,76 @@ class NativeSearchBridge:
             value = diagnostic_usage.get(name)
             return value if type(value) is int and value >= 0 else None
 
-        try:
-            await self.invocations.record(
-                task="web_search",
-                profile_id=self.profile.id,
-                provider=self.profile.provider,
-                model=self.profile.model,
-                plan_account=self.profile.oauth_account,
-                credit_rates=self.profile.credit_rates,
-                success=error_category is None,
-                prompt_tokens=response.prompt_tokens
-                if response
-                else reported_tokens("prompt_tokens"),
-                completion_tokens=(
-                    response.completion_tokens if response else reported_tokens("completion_tokens")
-                ),
-                total_tokens=response.total_tokens if response else reported_tokens("total_tokens"),
-                cached_prompt_tokens=(
-                    response.cached_prompt_tokens
-                    if response
-                    else reported_tokens("cached_prompt_tokens")
-                ),
-                cache_creation_input_tokens=(
-                    response.cache_creation_input_tokens
-                    if response
-                    else reported_tokens("cache_creation_input_tokens")
-                ),
-                cache_creation_5m_input_tokens=(
-                    response.cache_creation_5m_input_tokens
-                    if response
-                    else reported_tokens("cache_creation_5m_input_tokens")
-                ),
-                cache_creation_1h_input_tokens=(
-                    response.cache_creation_1h_input_tokens
-                    if response
-                    else reported_tokens("cache_creation_1h_input_tokens")
-                ),
-                latency_seconds=time.perf_counter() - started,
-                error_category=error_category,
-                physical_request_count=attempts.requests,
-                unknown_usage_request_count=attempts.unknown_usage_requests,
-                native_search_requested=True,
+        prompt = response.prompt_tokens if response else reported_tokens("prompt_tokens")
+        completion = (
+            response.completion_tokens if response else reported_tokens("completion_tokens")
+        )
+        phases = current_model_phases.get()
+        if phases is not None:
+            outcome = "error" if error_category else "success"
+            snapshot = phases.snapshot(
+                "cancelled" if error_category == "CancelledError" else outcome
             )
-        except Exception:
-            logger.exception("native_search_usage_record_failed")
+        if self.invocations is not None:
+            try:
+                await self.invocations.record(
+                    task="web_search",
+                    profile_id=self.profile.id,
+                    provider=self.profile.provider,
+                    model=self.profile.model,
+                    plan_account=self.profile.oauth_account,
+                    credit_rates=self.profile.credit_rates,
+                    success=error_category is None,
+                    prompt_tokens=prompt,
+                    completion_tokens=completion,
+                    total_tokens=response.total_tokens
+                    if response
+                    else reported_tokens("total_tokens"),
+                    cached_prompt_tokens=(
+                        response.cached_prompt_tokens
+                        if response
+                        else reported_tokens("cached_prompt_tokens")
+                    ),
+                    cache_creation_input_tokens=(
+                        response.cache_creation_input_tokens
+                        if response
+                        else reported_tokens("cache_creation_input_tokens")
+                    ),
+                    cache_creation_5m_input_tokens=(
+                        response.cache_creation_5m_input_tokens
+                        if response
+                        else reported_tokens("cache_creation_5m_input_tokens")
+                    ),
+                    cache_creation_1h_input_tokens=(
+                        response.cache_creation_1h_input_tokens
+                        if response
+                        else reported_tokens("cache_creation_1h_input_tokens")
+                    ),
+                    latency_seconds=time.perf_counter() - started,
+                    error_category=error_category,
+                    physical_request_count=attempts.requests,
+                    unknown_usage_request_count=attempts.unknown_usage_requests,
+                    native_search_requested=True,
+                )
+            except Exception:
+                logger.exception("native_search_usage_record_failed")
+        if phases is not None:
+            await record_trace(
+                "model_phases",
+                {
+                    **snapshot,
+                    "task": "web_search",
+                    "request_kind": None,
+                    "request_chain_id": None,
+                    "profile_id": self.profile.id,
+                    "provider": self.profile.provider,
+                    "model": self.profile.model,
+                    "protocol": self.profile.protocol.value,
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "error_category": error_category,
+                },
+            )
 
     async def extract(self, url: str, query: str) -> WebSearchSource:
         normalized = normalize_public_url(url)

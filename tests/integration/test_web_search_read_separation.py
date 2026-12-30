@@ -1,14 +1,18 @@
 """Real Main/Work receipts keep search and explicit historical page reads separate."""
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
+from tests.integration.test_current_material_main_contract import _deployment
+from tests.integration.test_work_wake_rule_e2e import _calls
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
 from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.plugin_services import plugin_context
@@ -19,6 +23,7 @@ from tests.unit.test_client_api import bearer, pair, person_and_code
 
 from yuki.automation.models import RunStatus
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
+from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import (
     ChatEventModel,
     ToolArtifactModel,
@@ -28,11 +33,86 @@ from yuki.persistence.models import (
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.web_repository import WebSearchSourceRepository
 from yuki.plugin_host.facades import PluginInvocation
+from yuki.runtime.work_schema_v1 import work
 from yuki.tool_results.artifacts import ToolArtifactRepository
 from yuki.web.base import WebSearchError
 from yuki.web.models import WebMode, WebSearchResponse, WebSearchSource
 from yuki_plugin_sdk.errors import PluginPermissionError
 from yuki_plugin_sdk.permissions import PluginPermission
+
+
+@pytest.mark.parametrize("scenario", ["independent", "partial", "dependent"])
+async def test_selected_page_reads_and_explicit_work_finish(database, tmp_path, scenario):
+    """Check for unsolicited reads, lost results, empty follow-ups and double sends."""
+    paths = ["first", "second", "unselected"]
+    sources = [
+        WebSearchSource(k, k, f"https://source.example/{k}", "source.example", "", "")
+        for k in paths
+    ]
+    web = _web_fixture(False)
+    web.search.return_value = WebSearchResponse("research", tuple(sources), "search", 0)
+    finished = []
+    second_done = asyncio.Event()
+    paired = scenario != "dependent"
+
+    async def read(url, _question):
+        page = next(s for s in sources if s.url == url)
+        if page == sources[0] and paired:
+            await asyncio.wait_for(second_done.wait(), timeout=5)
+        finished.append(page.source_id)
+        if page == sources[1]:
+            second_done.set()
+            if scenario == "partial":
+                raise WebSearchError("extract_failed", "test failure")
+        return replace(page, relevant_content=f"body of {page.source_id}")
+
+    web.extract.side_effect = read
+    reads = [("read_webpage", {"url": s.url}, s.source_id) for s in sources[:2]]
+    batches = [
+        [("web_search", {"query": "research"}, "search")],
+        *([reads] if paired else [[r] for r in reads]),
+        [
+            ("send", {"text": "reported"}, "reply"),
+            ("manage_task", {"action": "finish", "result": "checked"}, "done"),
+        ],
+    ]
+    calls = iter(batches)
+
+    def respond(_request):
+        batch = next(calls, None)
+        return _calls(*batch) if batch else "unexpected follow-up"
+
+    provider = FakeLLMProvider(responder=respond)
+    app, env, message, sender = await _deployment(database, tmp_path, provider)
+    try:
+        app.settings.web_mode = WebMode.TAVILY
+        app.agent_tools._web_provider = web
+        await app.processor.handle(message, sender)
+        await app.model_invocations.writer.drain()
+    finally:
+        assert not await app.lifecycle._close_entries(app.lifecycle._entries)
+    requests = provider.requests
+    receipts = [
+        (m.tool_call_id, json.loads(m.content).get("ok", True))
+        for m in requests[-1].messages
+        if m.role == "tool" and m.tool_call_id in paths
+    ]
+    report = {
+        "model_requests": len(requests),
+        "read_order": finished,
+        "receipts": receipts,
+        "searches": web.search.await_count,
+        "sends": len(sent(env)),
+    }
+    out = Path("test-results/selected-pages")
+    await asyncio.to_thread(out.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread((out / f"{scenario}.json").write_text, json.dumps(report))
+    async with database.read_session() as session:
+        assert list(await session.scalars(select(work.c.state))) == ["completed"], report
+    assert finished == (["second", "first"] if paired else ["first", "second"]), report
+    assert receipts == [("first", True), ("second", scenario != "partial")], report
+    assert len(requests) == len(batches) and web.search.await_count == 1, report
+    assert len(sent(env)) == 1, report
 
 
 def _web_fixture(page_fails):

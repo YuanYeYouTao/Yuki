@@ -638,7 +638,10 @@ class AgentToolService:
                         name="read_webpage",
                         namespace="web.read",
                         effect="external_read",
-                        description=("读取一个公开网页 URL 的正文；question 说明想从中了解什么。"),
+                        description=(
+                            "读取一个公开网页 URL 的正文。question 说明想从中了解什么。"
+                            "已选定多个互不依赖的页面时，在同一批中逐页调用，可并行读取。"
+                        ),
                         parameters=_object_schema(
                             {
                                 "url": {"type": "string"},

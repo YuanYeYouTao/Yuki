@@ -320,8 +320,9 @@ async def test_real_ordinary_send_keeps_receipt_and_replaces_public_prefix(
         await client.aclose()
 
 
+@pytest.mark.parametrize("prior_read", [False, True], ids=["new-owner", "owner-before-cut"])
 async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
-    database, tmp_path, compact_evidence
+    database, tmp_path, compact_evidence, prior_read
 ):
     """A real accepted background Work is visible, but owns no ordinary input."""
     directory, evidence = compact_evidence
@@ -380,9 +381,12 @@ async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
             for item in request.messages
             if item.role == "user" and (item.content or "").lstrip().startswith("<runtime_context>")
         ]
-        assert states and states[-1]["state"] == "no_active_work"
+        assert states and states[-1]["state"] == (active["state"] if active else "no_active_work")
         assert states[-1]["state_scope"] == "current_activation"
-        assert "work_id" not in states[-1]
+        if active:
+            assert states[-1]["work_id"] == active["id"] != background_id
+        else:
+            assert "work_id" not in states[-1]
         headers = [
             match.group(1)
             for item in request.messages
@@ -391,6 +395,9 @@ async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
         ]
         assert headers, "Normal Main must retain the actual activation source and its question"
         evidence.setdefault("normal_sources", []).append([int(identity) for identity in headers])
+        if prior_read and active is None:
+            # The admitting read will be covered, while its Work remains current.
+            return _tool("read_chat", {"limit": 1}, "initial-read")
         if not sent:
             sent = True
             return _tool("send", {"text": answer}, "ordinary-original-send")

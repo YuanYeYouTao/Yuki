@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from yuki.media import resolver as media_resolver
 from yuki.media.resolver import MediaResolutionError, MediaResolver
-from yuki.vision.models import MediaReference
+from yuki.vision.models import DownloadedMedia, MediaReference
 from yuki.web.base import WebSearchError, normalize_public_url
 from yuki.web.bridge_state import BridgeState
 from yuki.web.doh import DohResolver
@@ -126,6 +126,12 @@ class DirectPageExtractor:
         except OSError as exc:
             logger.warning("web_page_download_failed cause=%s", type(exc).__name__)
             raise WebSearchError("extract_failed", "网页下载失败") from exc
+        # Parsing owns only the downloaded bytes. Cancellation can leave that work
+        # behind without publishing a cache entry or touching the HTTP client.
+        return await asyncio.to_thread(self._source, page, normalized, query)
+
+    @staticmethod
+    def _source(page: DownloadedMedia, normalized: str, query: str) -> WebSearchSource:
         content_type = (page.content_type or "").split(";")[0].casefold()
         if content_type not in {"text/html", "text/plain", "application/xhtml+xml"}:
             raise WebSearchError(
@@ -134,12 +140,21 @@ class DirectPageExtractor:
             )
         text = page.content.decode("utf-8", errors="replace")
         title = ""
-        if content_type != "text/plain":
+        if content_type == "text/plain":
+            parts = [text]
+        else:
             parser = PageText()
             parser.feed(text)
-            text = "\n".join(parser.parts)
+            parts = parser.parts
             title = " ".join("".join(parser.title).split())
-        lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+        # Each data node starts a new line. Split within the original nodes instead
+        # of first assembling and then splitting a second copy of the entire page.
+        lines = [
+            " ".join(words)
+            for part in parts
+            for line in part.splitlines()
+            if (words := line.split())
+        ]
         content = "\n".join(lines)
         if not content:
             raise WebSearchError("empty_page", "网页没有可读正文（可能需要脚本渲染）")

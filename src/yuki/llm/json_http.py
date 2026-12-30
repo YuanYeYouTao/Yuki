@@ -122,6 +122,26 @@ class _ObservedBody(httpx.AsyncByteStream):
         await self.stream.aclose()
 
 
+async def _observe_request(name: str, info: dict[str, Any]) -> None:
+    # httpcore shares the POST extensions with a proxy CONNECT. Only the POST
+    # tells us when we began writing to the model and waiting for its headers.
+    if name.endswith(".send_request_headers.started"):
+        stage = "write_start"
+    elif name.endswith(".receive_response_headers.started"):
+        stage = "read_start"
+    else:
+        return
+    request = info.get("request")
+    if request is None or request.method != b"POST":
+        return
+    # A followed redirect can inherit this callback after the response hook
+    # already consumed the original sample.
+    timing = request.extensions.get("yuki_timing")
+    if timing is not None:
+        start, sample = timing
+        sample[stage] = time.perf_counter() - start
+
+
 async def observe_model_headers(response: httpx.Response) -> None:
     timing = response.request.extensions.pop("yuki_timing", None)
     if timing is not None:
@@ -159,7 +179,10 @@ class JSONHTTPProvider(LLMProvider):
         self._timeout = httpx.Timeout(
             timeout_seconds, connect=min(connect_timeout_seconds, timeout_seconds)
         )
-        self._client = client or httpx.AsyncClient(base_url=base_url.rstrip("/") + "/")
+        self._client = client or httpx.AsyncClient(
+            base_url=base_url.rstrip("/") + "/",
+            event_hooks={"response": [observe_model_headers]},
+        )
 
     @abstractmethod
     def _build_payload(self, request: ChatRequest) -> dict[str, Any]: ...
@@ -324,8 +347,12 @@ class JSONHTTPProvider(LLMProvider):
                     if phases is not None:
                         sample: dict[str, float] = {}
                         phases.http_seconds.append(sample)
-                        prepared.request.extensions["yuki_timing"] = time.perf_counter(), sample
+                        prepared.request.extensions.setdefault("trace", _observe_request)
+                        start = time.perf_counter()
+                        prepared.request.extensions["yuki_timing"] = start, sample
                     response = await self._client.send(prepared.request)
+                    if phases is not None:
+                        sample["body_complete"] = time.perf_counter() - start
                 try:
                     body, rejection = self._decode(response)
                 except ValueError as exc:

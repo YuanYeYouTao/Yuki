@@ -28,6 +28,8 @@ class BridgeState:
     def _access(self, key: str, value: WebSearchResponse | None) -> WebSearchResponse | None:
         document = asdict(value) if value else None
         payload = json.dumps(document, ensure_ascii=False, default=str) if document else None
+        if payload is not None and len(payload.encode()) > 32768:
+            return None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             self.path.chmod(0o600)
@@ -40,15 +42,14 @@ class BridgeState:
                 assert payload is not None
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM cache WHERE expires <= ?", (time.time(),))
-                if len(payload.encode()) <= 32768:
-                    db.execute(
-                        "INSERT OR REPLACE INTO cache VALUES (?,?,?)",
-                        (key, payload, time.time() + 600),
-                    )
-                    db.execute(
-                        "DELETE FROM cache WHERE key NOT IN "
-                        "(SELECT key FROM cache ORDER BY expires DESC LIMIT 128)"
-                    )
+                db.execute(
+                    "INSERT OR REPLACE INTO cache VALUES (?,?,?)",
+                    (key, payload, time.time() + 600),
+                )
+                db.execute(
+                    "DELETE FROM cache WHERE key NOT IN "
+                    "(SELECT key FROM cache ORDER BY expires DESC LIMIT 128)"
+                )
                 return None
             row = db.execute(
                 "SELECT payload FROM cache WHERE key=? AND expires>?", (key, time.time())
