@@ -33,9 +33,11 @@ She doesn't only live in a chat app, either. She lives in a container and has a 
 
 ## What’s new in 4.2.2
 
-- **Search and read pages separately.** Ask Yuki to use DeepSeek for search and read linked pages directly, keeping your chat model. She can run independent lookups in parallel.
-- **Pick up interrupted work.** After a restart Yuki checks the original receipts for each part of a message. She can continue unsent parts and leaves uncertain deliveries for verification.
-- **Less waiting between steps.** Personal views refresh when their data changes. Yuki reuses model connections and can finish an ordinary reply as soon as the platform confirms the whole batch, saving a model call.
+**Inbox and Outbox.** A single message can answer one task and correct another. Each part of a reply has its own delivery receipt. After an interruption, Yuki can resume unsent parts while keeping uncertain outcomes for verification. [See how task routing and delivery work](docs/releases/v4.2.2.en.md#inbox-outbox-and-task-scheduling).
+
+**Performance.** Independent reads can run concurrently. Yuki saves changes incrementally and reuses model connections. In a 16-person test, a private task triggered zero unrelated wake-ups, down from 1,050. [Measurements and limitations](docs/releases/v4.2.2.en.md#performance-improvements).
+
+- **Search and read pages separately.** Ask Yuki to use DeepSeek for search and read linked pages directly, keeping your chat model.
 - **Check Codex usage on your computer.** With Connector 0.10.15, ask in private when your local Codex allowance resets. Yuki’s own ChatGPT plan has a separate usage page.
 
 **Upgrading from 4.2.1?** Save running work and back up before migrating the database from `0187` to `0191`. Older Desktop clients can still connect.
