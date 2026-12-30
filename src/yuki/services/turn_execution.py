@@ -54,7 +54,7 @@ from yuki.llm.request_media import (
     carry_request_media,
     source_groups,
 )
-from yuki.model_runtime.capacity import estimate_request_tokens
+from yuki.model_runtime.capacity import RequestTokenCounter, estimate_request_tokens
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
 from yuki.model_runtime.executor import PreparedModelInput
 from yuki.model_runtime.models import (
@@ -81,6 +81,7 @@ from yuki.services.turn_transcript import (
     DispatchOrigin,
     TranscriptRequest,
     TurnTranscript,
+    initial_order,
     validating_request,
 )
 from yuki.time.formatting import runtime_current_time
@@ -301,6 +302,15 @@ class _PrimaryDispatch:
         self.prepared = True
 
 
+@dataclass(frozen=True, slots=True)
+class _RequestHost:
+    """Use the same runtime facts to pack the inbox and to submit the request."""
+
+    messages: tuple[ChatMessage, ...]
+    initial: bool
+    fork: tuple[int, ...] | None = None
+
+
 class TurnExecution:
     """Typed model, invocation and settlement boundaries for one core activation."""
 
@@ -314,6 +324,7 @@ class TurnExecution:
         self.runner = runner
         self.initial_messages = initial_messages
         self._initial_layout_finalized = False
+        self._prepared_host: _RequestHost | None = None
         self._initial_inputs: list[ChatMessage] = []
         self._execution_checkpoint_summary: str | None = None
         self.runtime = runtime
@@ -550,16 +561,134 @@ class TurnExecution:
         ]
         await context.adopt(summary, public["coverage"], FrozenFragments.load(public["items"]))
 
+    async def _work_input_budget(self, request_index: int) -> Callable[[ChatMessage], bool]:
+        """Append in mailbox order until the next whole message no longer fits."""
+        limit = self.runner._models.capacity(self.runner._task).input_budget()
+        counter = await self._work_input_counter(request_index) if limit is not None else None
+        media: tuple[int, int] | None = None
+
+        def fits(message: ChatMessage) -> bool:
+            nonlocal media
+            if counter is not None and limit is not None:
+                counter.append(message)
+                if counter.estimate() > limit:
+                    return False
+            if message.images:
+                frames, size = media or self.runner._media_room(
+                    self.state.transcript, self.runtime, self.tools
+                )
+                frames -= len(message.images)
+                size -= sum(len(image.data_url) for image in message.images)
+                media = frames, size
+                return frames >= 0 and size >= 0
+            return True
+
+        return fits
+
+    async def _work_input_counter(self, request_index: int) -> RequestTokenCounter:
+        """Measure the same request prefix once for all candidates."""
+        host = await self._initial_host() or await self._request_tail(request_index)
+        self._prepared_host = host
+        sequence = self.state.transcript.request()
+        if host.initial:
+            sequence = replace(
+                sequence,
+                messages=initial_order(self.initial_messages, host.messages, (), host.fork),
+            )
+        request = self._chat_request(sequence, *self._request_tools())
+        normalized = self.runner._capacity_request(self._carry_media(request, preview=True))
+        counter = RequestTokenCounter(normalized)
+        for message in normalized.messages:
+            counter.append(message)
+        if normalized.continuation is not None:
+            counter.append(normalized.continuation)
+        for entry in normalized.continuation_items:
+            counter.append(entry)
+        # Subsequent runtime updates follow the new inputs. Their serialized
+        # cost in the same list is additive regardless of order.
+        if not host.initial:
+            for message in host.messages:
+                counter.append(message)
+        return counter
+
+    def _request_tools(self) -> tuple[tuple[ChatTool, ...], tuple[NativeToolDefinition, ...]]:
+        definitions, native_definitions = self.runner.prepare_request_tools(
+            self.state.fixed_definitions,
+            runtime_config=self.runtime.runtime_config,
+            allowed_capabilities=self.runtime.allowed_capabilities,
+        )
+        if self.state.transcript.continuation is not None:
+            # Responses continuations are one cumulative request chain.
+            # Keep previously declared tools paired with their function outputs.
+            # The Main Agent manifest is fixed for the submitted chain.
+            definitions = self.runner._merge_function_tools(
+                self.state.continuation_tools, definitions
+            )
+            native_definitions = self.runner._merge_native_tools(
+                self.state.continuation_native_tools, native_definitions
+            )
+        return definitions, native_definitions
+
+    def _chat_request(
+        self,
+        sequence: TranscriptRequest,
+        definitions: tuple[ChatTool, ...],
+        native_definitions: tuple[NativeToolDefinition, ...],
+    ) -> ChatRequest:
+        control = self.state.control
+        work_id = (
+            control.current["id"]
+            if control is not None and control.current is not None
+            else control.lease.work_id
+            if control is not None
+            else None
+        )
+        generation = (
+            control.lease.generation
+            if control is not None
+            else self.runtime.conversation_generation
+        )
+        conversation_id = (
+            control.lease.conversation_id
+            if control is not None
+            else self.runtime.canonical_conversation_id
+        )
+        return ChatRequest(
+            messages=sequence.messages,
+            provider_session_id=(
+                f"yuki:{conversation_id}:g{generation}:"
+                + (f"work:{work_id}" if work_id else "main")
+                if conversation_id is not None and generation is not None
+                else None
+            ),
+            request_chain_id=self.state.transcript.chain_id,
+            continuation_items=sequence.items,
+            model=self.runtime.runtime_config.llm.model or "fake",
+            tools=definitions,
+            # Recovery and compaction keep the submitted declaration/settings.
+            # Their local response fences, not provider tool_choice support,
+            # prevent local function execution in those phases. Native
+            # tools, where supported, execute at the provider boundary.
+            tool_choice="auto" if definitions or native_definitions else None,
+            native_tools=native_definitions,
+            continuation=sequence.continuation,
+        )
+
     async def take_boundary_inputs(
         self, request_index: int, boundary: ContextBoundary | None
     ) -> AgentRunResult | None:
 
         control = self.runtime.work_control
         assert control is not None
+        # Ingress may have used a newer catalog. Size and present images
+        # according to the provider pinned to this activation.
+        capabilities = self.runner._models.capabilities(self.runner._task)
         try:
             added = await control.take_inputs(
                 f"{self.state.transcript.chain_id}:{request_index}",
                 observed_event_ids=boundary.event_ids if boundary is not None else frozenset(),
+                input_budget=partial(self._work_input_budget, request_index),
+                image_input=ModelCapability.IMAGE_INPUT in capabilities,
             )
         except WorkInputsPreparing:
             return AgentRunResult(
@@ -568,20 +697,6 @@ class TurnExecution:
                 work_state="waiting_external",
                 tool_calls_used=self.state.calls_used,
                 model_requests=request_index,
-            )
-        # Queued Work input may be prepared by a newer ingress catalog
-        # while this activation is still pinned to the old provider.
-        if ModelCapability.IMAGE_INPUT not in self.runner._models.capabilities(self.runner._task):
-            added = tuple(
-                replace(
-                    message,
-                    images=(),
-                    content=(message.content or "")
-                    + "\n[本次输入的图片或视频帧未读取：当前模型连接不支持图片输入。]",
-                )
-                if message.images
-                else message
-                for message in added
             )
         if not self._initial_layout_finalized:
             self._initial_inputs.extend(added)
@@ -675,27 +790,12 @@ class TurnExecution:
 
         if self.tools is not None:
             self.tools.refresh_catalog(self.runtime)
-        self.state.definitions = self.state.fixed_definitions
         web_config = self.runtime.runtime_config.web
         try:
             web_mode = WebMode(web_config.mode)
         except ValueError:
             web_mode = WebMode.DISABLED
-        self.state.definitions, native_definitions = self.runner.prepare_request_tools(
-            self.state.definitions,
-            runtime_config=self.runtime.runtime_config,
-            allowed_capabilities=self.runtime.allowed_capabilities,
-        )
-        if self.state.transcript.continuation is not None:
-            # Responses continuations are one cumulative request chain.
-            # Keep previously declared tools paired with their function outputs.
-            # The Main Agent manifest is fixed for the submitted chain.
-            self.state.definitions = self.runner._merge_function_tools(
-                self.state.continuation_tools, self.state.definitions
-            )
-            native_definitions = self.runner._merge_native_tools(
-                self.state.continuation_native_tools, native_definitions
-            )
+        self.state.definitions, native_definitions = self._request_tools()
         prepared_request: _PreparedRequest | None = None
         try:
             candidate = await self.prepare_request(request_index, native_definitions, web_mode)
@@ -927,29 +1027,27 @@ class TurnExecution:
         )
         return ChatMessage("user", content, chat_span=(len(content), len(content)))
 
-    async def _finalize_initial_layout(self) -> bool:
-        """Freeze Host initialization only after restore/rebase and first steer."""
+    async def _initial_host(self) -> _RequestHost | None:
         if self._initial_layout_finalized:
-            return False
-        self._initial_layout_finalized = True
+            return None
         control = self.runtime.work_control
         session = control.session if control is not None else None
         if session is not None and session.uses_recovery_transcript:
-            return False
+            return None
         transcript = self.state.transcript
         initial = self.initial_messages
         sequence = transcript.request()
         if not initial or sequence.continuation is not None:
-            return False
+            return None
         if sequence.messages[: len(initial)] != initial:
-            return False
+            return None
         extras = sequence.messages[len(initial) :]
         input_ids = {id(message) for message in self._initial_inputs}
         host = tuple(message for message in extras if id(message) not in input_ids)
         # These are exact Host-appended initialization blocks, not text-label
         # detection. Opaque/protocol entries can only belong to an old chain.
         if any(message.tool_calls or message.role in {"assistant", "tool"} for message in host):
-            return False
+            return None
         layout = session.wake_layout if session is not None else None
         fork = None
         if layout is not None:
@@ -973,7 +1071,41 @@ class TurnExecution:
             hosts = (*host, runtime)
         else:
             hosts = (runtime, *host)
-        transcript.finalize_initial(initial, hosts, tuple(self._initial_inputs), fork=fork)
+        return _RequestHost(hosts, initial=True, fork=fork)
+
+    async def _request_tail(self, request_index: int) -> _RequestHost:
+        messages: list[ChatMessage] = []
+        control = self.state.control
+        # Automatic admission has no tool result announcing its owner. A root
+        # resuming an unpaired batch also skipped this activation's initial layout.
+        if (
+            control is not None
+            and control.current is not None
+            and not control.lease.work_id
+            and not self.state.provider_pause_replay
+            and self.state.presented_work_id != control.current["id"]
+        ):
+            admission = control.activation_state()
+            self.state.presented_work_id = admission["work_id"]
+            self.state.admission_update = self._runtime_message(admission)
+            messages.append(self.state.admission_update)
+        participation = await self._participation_context(request_index)
+        if participation:
+            messages.append(self._runtime_message({"participation": participation}))
+        return _RequestHost(tuple(messages), initial=False)
+
+    async def _finalize_initial_layout(self) -> bool:
+        """Freeze Host initialization only after restore/rebase and first steer."""
+        if self._initial_layout_finalized:
+            return False
+        host = self._prepared_host or await self._initial_host()
+        self._initial_layout_finalized = True
+        if host is None or not host.initial:
+            return False
+        transcript = self.state.transcript
+        transcript.finalize_initial(
+            self.initial_messages, host.messages, tuple(self._initial_inputs), fork=host.fork
+        )
         self.initial_messages = transcript.request().messages
         return True
 
@@ -985,25 +1117,10 @@ class TurnExecution:
     ) -> _PreparedRequest | End:
         """Prepare capacity/compaction before the original request admission."""
         if not await self._finalize_initial_layout():
-            control = self.state.control
-            # Automatic admission has no tool result announcing its owner. A root
-            # resuming an unpaired batch also skipped this activation's initial layout.
-            if (
-                control is not None
-                and control.current is not None
-                and not control.lease.work_id
-                and not self.state.provider_pause_replay
-                and self.state.presented_work_id != control.current["id"]
-            ):
-                admission = control.activation_state()
-                self.state.presented_work_id = admission["work_id"]
-                self.state.admission_update = self._runtime_message(admission)
-                self.state.transcript.append(self.state.admission_update)
-            participation = await self._participation_context(request_index)
-            if participation:
-                self.state.transcript.append(
-                    self._runtime_message({"participation": participation})
-                )
+            tail = self._prepared_host or await self._request_tail(request_index)
+            for message in tail.messages:
+                self.state.transcript.append(message)
+        self._prepared_host = None
         sequence = self.state.transcript.request()
         if self.state.control is not None and self.state.control.session is not None:
             sequence = replace(
@@ -1014,44 +1131,7 @@ class TurnExecution:
                     else DispatchOrigin.COMPOSED_INITIAL
                 ),
             )
-        control = self.state.control
-        work_id = (
-            control.current["id"]
-            if control is not None and control.current is not None
-            else control.lease.work_id
-            if control is not None
-            else None
-        )
-        generation = (
-            control.lease.generation
-            if control is not None
-            else self.runtime.conversation_generation
-        )
-        conversation_id = (
-            control.lease.conversation_id
-            if control is not None
-            else self.runtime.canonical_conversation_id
-        )
-        request = ChatRequest(
-            messages=sequence.messages,
-            provider_session_id=(
-                f"yuki:{conversation_id}:g{generation}:"
-                + (f"work:{work_id}" if work_id else "main")
-                if conversation_id is not None and generation is not None
-                else None
-            ),
-            request_chain_id=self.state.transcript.chain_id,
-            continuation_items=sequence.items,
-            model=self.runtime.runtime_config.llm.model or "fake",
-            tools=self.state.definitions,
-            # Recovery and compaction keep the submitted declaration/settings.
-            # Their local response fences, not provider tool_choice support,
-            # prevent local function execution in those phases. Native
-            # tools, where supported, execute at the provider boundary.
-            tool_choice="auto" if self.state.definitions or native_definitions else None,
-            native_tools=native_definitions,
-            continuation=sequence.continuation,
-        )
+        request = self._chat_request(sequence, self.state.definitions, native_definitions)
         self.state.evidence_observation.request(
             request_index + 1,
             self.state.definitions,
@@ -1145,7 +1225,11 @@ class TurnExecution:
         return _PreparedRequest(sequence, request, priority, prepared_capacity)
 
     def _carry_media(
-        self, request: ChatRequest, transcript: TurnTranscript | None = None
+        self,
+        request: ChatRequest,
+        transcript: TurnTranscript | None = None,
+        *,
+        preview: bool = False,
     ) -> ChatRequest:
         """Replace old tool media observations in this outgoing request only."""
         frames, limit = self.runner._media_limits(self.runtime, self.tools)
@@ -1153,7 +1237,7 @@ class TurnExecution:
             request,
             max_frames=frames,
             max_bytes=limit,
-            replaced=self.state.replaced_media,
+            replaced=self.state.replaced_media.copy() if preview else self.state.replaced_media,
             withheld=self.state.withheld_media,
             replay=(transcript or self.state.transcript).replay_media,
         )

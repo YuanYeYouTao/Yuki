@@ -12,8 +12,17 @@ U2  P has read the result and ends again. Failure: P does not end ``completed``,
 U3  The result arrives while the model is still producing the ending of the same round.
     Failure: that ending is committed over the unread result.
 U4  Two children return one after the other: each result must be shown, one request each.
-    They return together: one request shows both, within the 8 KiB of inputs any
-    request takes; larger ones follow one by one, and none is dropped.
+    They return together: a byte cutoff splits results that fit one model request,
+    or joining them overflows a small model even though either would fit alone.
+    Failure: the later result overtakes the first, a card is truncated, lost, shown
+    twice or marked consumed off-request. A large result followed by the signal of
+    its own wait fits together, but the signal is deferred or buys an extra request.
+    At the capacity boundary, the pair fits only if the wake's runtime context is
+    omitted. Selecting both before that context is added must not fail a Work whose
+    complete requests can each fit one card. Both cards must reach the parent once.
+    Without a token limit, two result images fit separately but together exceed
+    the request's frame count or encoded bytes. Failure: suspension, either card
+    detached from its pixels, lost or reordered, or a split when both quotas fit.
 U5  P waits for something else. Failure: a result wakes P early, in either order:
     a. P waits all(A, B) and A returns;
     b. A returns while the model is producing ``wait(B)``, so the wait is settled over an
@@ -59,7 +68,9 @@ import asyncio
 import contextvars
 import json
 import re
+from base64 import b64encode
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -72,14 +83,18 @@ from tests.integration.test_acp_connector_delegation_e2e import connected_acp, t
 from tests.integration.test_delegation_next_result_e2e import Device, Scene, _source
 from tests.integration.test_external_agent_bridge import accepted_work, directory, settled
 from tests.integration.test_external_agent_bridge import bridge as bridge
+from tests.integration.test_foreground_receipt_e2e import _checkpoint
+from tests.integration.test_send_image_separately import png
 from tests.integration.test_work_completion_lookup_e2e import start
 from tests.integration.test_work_foreground_e2e import _reopen
 from tests.support.runtime_execution import make_child_executor
 from tests.support.work_deployment import redeploy
 
-from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
+from yuki.domain.messages import ChatMessage, ChatResponse, ToolCall, ToolFunction
 from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
 from yuki.llm.fake import FakeLLMProvider
+from yuki.model_runtime.capacity import ModelCapacity, estimate_request_tokens, message_token_cost
+from yuki.persistence.database import Database
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_management import manage_work
@@ -151,13 +166,14 @@ class Stage(Scene):
         self.executor = None
         self.assemble()
 
-    def assemble(self) -> None:
+    def assemble(self, **settings_overrides) -> None:
         """Build the application over this database, as a process start does."""
         settings = make_settings(
             self.database.url,
             runtime_work_enabled=True,
             enabled_groups_csv="20001",
             subagents_enabled=True,
+            **settings_overrides,
         )
         self.harness, self.router = _reopen(self.database, settings, self.provider, self.bridge.env)
         chat = self.harness.processor._chat
@@ -510,17 +526,164 @@ async def test_results_returned_together_are_read_in_one_request(stage):
     await _reads_once_and_ends(s, "A", "B", requests=1)
 
 
-async def test_large_results_returned_together_are_all_read(stage):
-    """One request takes 8 KiB of inputs, or one larger input whole; the rest follow."""
+async def _runtime_boundary_budget(s: Stage, tmp_path: Path) -> int:
+    """Calibrate on an independent wake of exactly these two unread results."""
+    path = tmp_path / "calibration.db"
+    await asyncio.to_thread(_checkpoint, s.database.engine.url.database, path)
+    snapshot = Database(f"sqlite+aiosqlite:///{path.as_posix()}")
+    try:
+        sample = Stage("calibration", s.bridge, snapshot, Script(), s.peer)
+        sample.labels.update(s.labels)
+        sample.provider.steps = [finish("finish-2")]
+        assert await sample.drain("both_returned") == 1
+        (pair,) = sample.provider.entered
+    finally:
+        await snapshot.close()
+    (runtime,) = [
+        m for m in pair.messages if (m.content or "").lstrip().startswith("<runtime_context>")
+    ]
+    without = replace(pair, messages=tuple(m for m in pair.messages if m is not runtime))
+    low = estimate_request_tokens(without)
+    high = estimate_request_tokens(pair)
+    budget = (low + high) // 2
+    s.facts["checks"].update(without_runtime=low, with_runtime=high, budget=budget)
+    assert low < budget < high
+    return budget
+
+
+@pytest.mark.parametrize("capacity", ["roomy", "limited", "boundary"])
+async def test_large_results_returned_together_are_all_read(stage, monkeypatch, tmp_path, capacity):
+    """The model fits both cards, or only one at a time, including its actual prefix."""
     s = stage
     await s.open("A", "B", end=finish("finish"))
     await s.returns("A", length=1000)
     await s.returns("B", length=1000)
-    s.provider.steps = [finish("finish-2", "A 已核对"), finish("finish-3", "B 已核对")]
-    assert await s.drain("both_returned") == 2
+    (a,), (b,) = await s.cards("A"), await s.cards("B")
+    before = len(s.provider.entered)
+    # Scale the model fixture with the actual tool catalog. Verify the resulting
+    # capacity against the complete wake request below, not this setup estimate.
+    together = capacity == "roomy"
+    if capacity == "boundary":
+        budget = await _runtime_boundary_budget(s, tmp_path)
+    else:
+        card = message_token_cost(ChatMessage("user", a)).items.tokens
+        prefix = estimate_request_tokens(s.provider.entered[-1])
+        budget = prefix + card * (2 if together else 1) + card // 2
+    models = s.harness.processor._chat.runtime.runner._models
+    monkeypatch.setattr(models, "capacity", lambda _: ModelCapacity(input_tokens=budget))
+    s.provider.steps = [finish("finish-2")]
+    if not together:
+        s.provider.steps.append(finish("finish-3"))
+    await s.drain("both_returned")
     facts = await s.record("results_read")
+    requests = s.provider.entered[before:]
+    batches = [
+        [
+            name
+            for message in req.messages
+            for name, text in (("A", a), ("B", b))
+            if text in (message.content or "")
+        ]
+        for req in requests
+    ]
+    sizes = [estimate_request_tokens(req) for req in requests]
+    s.facts["checks"].update(budget=budget, input_tokens=sizes, batches=batches)
+    assert batches == ([["A", "B"]] if together else [["A"], ["B"]]), facts
+    assert max(sizes) <= budget
+    if not together:
+        first, second = requests
+        (extra,) = [m for m in second.messages if b in (m.content or "")]
+        joined = estimate_request_tokens(replace(first, messages=(*first.messages, extra)))
+        s.facts["checks"]["combined_tokens"] = joined
+        assert joined > budget
     assert facts["shown"] == {"A": 1, "B": 1}, facts
+    assert not facts["unread_results"]
     assert facts["states"]["P"] == COMPLETED, facts
+    await _quiet(s)
+
+
+@pytest.mark.parametrize("limit", ["roomy", "frames", "bytes"])
+async def test_large_result_images_fit_the_request_without_a_token_limit(stage, limit):
+    s = stage
+    urls = [f"data:image/png;base64,{b64encode(png(c)).decode()}" for c in ("red", "blue")]
+    frames = 1 if limit == "frames" else len(urls)
+    sizes = list(map(len, urls))
+    byte_limit = max(sizes) if limit == "bytes" else sum(sizes)
+    s.assemble(vision_max_frames_per_turn=frames, vision_max_prepared_bytes=byte_limit)
+    runner = s.harness.processor._chat.runtime.runner
+    assert runner._models.capacity(runner._task).input_budget() is None
+    await s.open("A", "B", end=finish("finish"))
+    cards = {}
+    for label in ("A", "B"):
+        await s.returns(label, length=1000)
+        (cards[label],) = await s.cards(label)
+
+    # Supply an inline prepared image on each pending result, leaving its real
+    # owner, publication revision, ordering and consumption path intact.
+    rows = await s.rows(inputs, inputs.c.work_id == s.labels["P"], inputs.c.kind == "subagent")
+    async with s.database.immediate_session() as writer:
+        for row, url in zip(sorted(rows, key=lambda r: r["id"]), urls, strict=True):
+            payload = json.loads(row["payload_json"])
+            payload["images"] = [{"data_url": url}]
+            await writer.execute(
+                update(inputs)
+                .where(inputs.c.id == row["id"])
+                .values(payload_json=json.dumps(payload))
+            )
+
+    before = len(s.provider.entered)
+    s.facts["checks"].update(frames=frames, byte_limit=byte_limit, image_sizes=sizes)
+    s.provider.steps = [finish("finish-2"), finish("finish-3")]
+    await s.drain("both_returned")
+    labels = dict(zip(urls, cards, strict=True))
+    batches = []
+    for req in s.provider.entered[before:]:
+        batch = []
+        for message in req.messages:
+            for image in message.images:
+                label = labels[image.data_url]
+                assert cards[label] in message.content
+                batch.append(label)
+        batches.append(batch)
+    s.facts["checks"]["images"] = batches
+    assert batches == ([["A", "B"]] if limit == "roomy" else [["A"], ["B"]])
+    facts = await s.record("results_read")
+    assert facts["shown"] == {"A": 1, "B": 1}
+    assert facts["states"]["P"] == COMPLETED and not facts["unread_results"]
+    await _quiet(s)
+
+
+async def test_large_result_and_its_wait_signal_share_a_request(stage):
+    s = stage
+
+    async def wait_for_a():
+        return "wait", {"for": [{"run": s.provider.results["A"]["id"]}]}, "wait-a"
+
+    await s.open("A", end=wait_for_a)
+    await s.returns("A", length=1000)
+    assert await s.tick("a_returned") == 1
+    (binding,) = await s.bindings()
+    before = len(s.provider.entered)
+    s.provider.steps = [finish("finish-2")]
+    await s.drain("a_returned")
+    rows = sorted(await s.rows(inputs, inputs.c.work_id == s.labels["P"]), key=lambda r: r["id"])
+    items = [row for row in rows if row["source_key"].startswith(("worker-result:", "wait:"))]
+    signals = [
+        sum(binding["id"] in (m.content or "") and "work_signal" in m.content for m in req.messages)
+        for req in s.provider.entered[before:]
+    ]
+    s.facts["checks"].update(
+        mailbox=await s.mailbox(),
+        signals=signals,
+        attempts=len({row["attempt_id"] for row in items if row["attempt_id"] is not None}),
+    )
+    result, signal = items
+    assert signal["source_key"] == f"wait:{binding['id']}"
+    assert signals == [1], s.facts["checks"]
+    assert (await s.shown("A"))[before:] == [1]
+    assert result["state"] == signal["state"] == "consumed"
+    assert result["attempt_id"] and result["attempt_id"] == signal["attempt_id"]
+    assert await s.state() == COMPLETED
     await _quiet(s)
 
 
