@@ -753,7 +753,7 @@ class SocialOperationRepository:
             raise SocialError("invalid_transition")
         if error_category is not None and (
             not error_category
-            or len(error_category) > 64
+            or len(error_category) > TransportEffectError.MAX_CATEGORY_LENGTH
             or not all(c.isascii() and (c.isalnum() or c == "_") for c in error_category)
         ):
             raise SocialError("invalid_error_category")

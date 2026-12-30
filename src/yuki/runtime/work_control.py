@@ -355,11 +355,11 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             description=(
                 "start 逐项登记可单独交付的目标，一句可派生多项。"
                 "新消息交办独立事项时用 event_id 指明那条输入。"
-                "update 改要求或命名、finish 结束，都只作用于当前任务。"
+                "update 改当前任务的要求或名称。finish 结束当前任务，可在 result 给出内部结果。"
                 "临时问答不结束原目标，也不把其他工作的要求写进原目标。"
                 "普通根交回要求用 resume 和 event_id，详情见持续工作。"
                 "用户要换地方跟进时查 get_tasks(id)，用 move 指定原 id 和真实 conversation_id。"
-                "finish 结束并可在 result 给出内部结果；fail、cancel 终止 id 指定的任务"
+                "fail、cancel 终止 id 指定的任务"
                 "（默认当前任务，text 写原因；对编码 Agent 子任务即取消原生回合并结束关系）；"
                 "pause 暂停指定任务及其 Yuki 工作者的自主推进，保留在途运行和等待；"
                 "resume 恢复 id 指定的任务，子任务可在 text 附新要求；"
@@ -413,7 +413,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             name="wait",
             result_cacheable=False,
             description=(
-                "暂停当前任务。for 可组合 run 等子任务或命令、message 观察本会话来信、"
+                "登记当前任务的等待条件。for 可组合 run 等子任务或命令、message 观察本会话来信、"
                 "question_event_id 等被问的人引用已送达的问题作答，没引用不算"
                 "（问题里 @ 的人或私聊对象，没点名就是本人）、"
                 "seconds 或 at 等时间、plugin_event 等插件事件。"

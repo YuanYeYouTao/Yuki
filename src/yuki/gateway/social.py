@@ -143,6 +143,9 @@ class ForwardNode:
 class TransportEffectError(Exception):
     """A send adapter's own boundary between preparation and a message call."""
 
+    # Width of the durable error_category shared by initial and late replies.
+    MAX_CATEGORY_LENGTH = 64
+
     def __init__(self, category: str, *, uncertain: bool) -> None:
         super().__init__(category)
         self.category = category

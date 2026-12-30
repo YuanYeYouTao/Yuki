@@ -245,8 +245,8 @@ def validation_code(exc: ValidationError) -> str:
 
 # Ending a turn needs no send; an empty one is neither speech nor a failed delivery.
 _EMPTY_SEND = (
-    "send 没有可发送的内容，本次未发送。已经说完或无需回应时不调用 send，直接结束；"
-    "要发言就把原话放进 text"
+    "send 没有可发送的内容，本次未发送。要发言就把原话放进 text。"
+    "无需发言就不调用 send，没有待办时可直接结束。"
 )
 
 SOCIAL_ERROR_MESSAGES = {
@@ -309,8 +309,10 @@ def receipt_view(result: dict[str, Any]) -> dict[str, Any]:
         view["parts"] = part_views(parts)
     else:
         single = parts[0] if isinstance(parts, list) and parts else result
-        if isinstance(single, dict) and single.get("event_id") is not None:
-            view["event_id"] = single["event_id"]
+        if isinstance(single, dict):
+            for key in ("event_id", "error_category"):
+                if single.get(key) is not None:
+                    view[key] = single[key]
     for key in ("artifact_id", "error", "bindings", "unresolved_mentions", "mentioned_accounts"):
         if result.get(key):
             view[key] = result[key]

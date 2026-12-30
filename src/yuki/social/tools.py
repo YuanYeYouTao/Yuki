@@ -53,14 +53,15 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
             "向当前会话或指定目标发送文字、一个文件或表情；只写最终正文不会送达。"
             "text 中换行由程序按分条规则发送；正文原位置写 @名字即可提及，"
             "指定账号复制成员目录的 @{account:UUID}。"
-            "结果 status 为 unknown 或部分分条已成功时不要重发。",
+            "结果 status 为 unknown 或部分分条已成功时不要重发。"
+            "已有任务且决定不依赖发送回执时，可同批调用 manage_task(action=finish) 或 wait。",
             {
                 "text": {"type": "string"},
                 "end_turn": {
                     "type": "boolean",
                     "description": (
-                        "本批只有 send、每条都设 true 且全部送达时结束普通对话本轮。"
-                        "已有任务的完成或等待仍用 manage_task 或 wait。"
+                        "仅用于没有当前任务的普通回复。本批只有 send、每条都设 true "
+                        "且全部送达时结束本轮。"
                     ),
                 },
                 "file": {

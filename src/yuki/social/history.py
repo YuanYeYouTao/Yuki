@@ -413,6 +413,7 @@ async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> H
         receipt_view: dict[str, Any] = {
             "operation_id": receipt.operation.id,
             "receipt_status": receipt.operation.status,
+            "error_category": receipt.operation.error_category,
             "event_id": receipt.event_id,
             "anchor_status": (
                 "unavailable"

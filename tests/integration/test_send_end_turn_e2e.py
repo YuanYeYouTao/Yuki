@@ -115,14 +115,17 @@ async def test_work_keeps_its_own_wait(database, tmp_path, vendor, protocol, tog
     assert report["events"] == [[report["receipts"][0][1], "first"]], report
 
 
-async def _run(database, tmp_path, vendor, protocol, case, batches):
-    scripted = iter(_calls(*batch) for batch in batches)
+async def _run(database, tmp_path, vendor, protocol, case, batches, **settings):
+    scripted = iter(batches)
     wire = []
     physical = []
 
     def transport(request):
         wire.append(json.loads(request.content))
-        response = next(scripted, ChatResponse("INTERNAL_ONLY", 0))
+        batch = next(scripted, None)
+        if callable(batch):
+            batch = batch(wire[-1])
+        response = _calls(*batch) if batch is not None else ChatResponse("INTERNAL_ONLY", 0)
         return httpx.Response(200, json=answer(response, protocol, len(wire)))
 
     profile = _profile().model_copy(
@@ -132,7 +135,7 @@ async def _run(database, tmp_path, vendor, protocol, case, batches):
         base_url=profile.base_url, transport=httpx.MockTransport(transport)
     ) as client:
         adapter = create_model_provider(profile, "synthetic", client=client)
-        app, env, message, sender = await _deployment(database, tmp_path, adapter)
+        app, env, message, sender = await _deployment(database, tmp_path, adapter, **settings)
         app.models.apply_catalog(
             _catalog(profile), ModelClientPool(injected_profiles={"main": adapter})
         )

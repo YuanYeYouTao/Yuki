@@ -904,7 +904,6 @@ class AgentToolService:
                         "uncertain",
                     }:
                         uncertain = social_result.get("status") == "uncertain"
-                        sent_parts = int(social_result.get("sent_messages") or 0)
                         error = str(
                             social_result.get("error")
                             or ("delivery_uncertain" if uncertain else "delivery_failed")
@@ -914,11 +913,10 @@ class AgentToolService:
                                 error=error,
                                 detail=SOCIAL_ERROR_MESSAGES.get(error)
                                 or (
-                                    "parts 按原顺序列出各段内容类型与状态。succeeded 与 unknown "
-                                    "的段不要重发，unknown 可用 read_chat(target={operation_id}) "
-                                    "查该段回执；只可另发 not_sent 的段，需要交代时说明哪段未确认。"
-                                    if name == "send" and (sent_parts or uncertain)
-                                    else "结果未知，不要重试。用 read_chat 查原 operation_id"
+                                    "按 parts 逐段核对。succeeded 和 unknown 不重发。"
+                                    "not_sent 只表示尚未派发，前段未确认时仍可能续发。"
+                                    if name == "send" and social_view and social_view.get("parts")
+                                    else "结果未知，不要重试。有新回执时可按 operation_id 读取。"
                                     if uncertain
                                     else "发送前或发送时明确失败，没有消息送达"
                                 ),

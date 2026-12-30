@@ -128,6 +128,8 @@ Bot 冷启动时以启动前已入账的最后消息时间为准。启动后实�
 - 查看状态：`docker compose ps --all bot snowluma`，沿用部署时的全部 Compose 参数。
 - 查看 SnowLuma 日志：`docker compose logs --tail 200 snowluma`
 - 查看 Bot 日志：`docker compose logs --tail 200 bot`
+- 如果发送报错但网关仍在线，先区分网关动作异常与 Bot 写库失败。按原操作查看回执，OneBot 数字返回码记作 `onebot_action_failed_<数字>`，负数带 `neg_`。不要据此补发。网关可能在平台接收消息之后才报错。
+- 若网关日志出现 SQLite 异常，记录进程起始时间、涉及的动作、磁盘空间和错误时段。用只读连接分别检查该镜像实际使用的数据库（含正在使用的 WAL），运行 `PRAGMA integrity_check`。检查正常只说明这个快照通过，不据此补写历史成功。不要删除登录目录或单独移除 WAL。确有必要重启网关时先核对在途操作，恢复后观察新发送的真实回执。
 - `/app/data`、`/app/.config`、`/app/.local/share` 与额外账号 HOME 都是持久登录数据，不要提交
   Git，也不要在升级时删除。
 

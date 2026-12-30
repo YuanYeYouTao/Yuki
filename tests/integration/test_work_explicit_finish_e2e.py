@@ -24,6 +24,7 @@ from yuki.llm.base import LLMUnavailableError
 from yuki.persistence.database import Database
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_session import WorkSession
+from yuki.runtime.work_wait_schema import waits
 
 OUT = Path("test-results/work-explicit-finish")
 FINISH = ("manage_task", {"action": "finish", "result": "checked"}, "complete")
@@ -113,6 +114,68 @@ async def test_automatic_admission_is_visible_without_changing_decisions(
     )
     _, pairs = wire_calls_and_results(wire[entered], protocol)
     assert [key for key, _ in pairs] == [key for batch in batches[:entered] for _, _, key in batch]
+
+
+@chat.dialects
+@pytest.mark.parametrize("case", ["send_wait", "wait_send", "later_wait", "question"])
+async def test_wait_from_actual_receipt(database, tmp_path, monkeypatch, vendor, protocol, case):
+    """A known run can share a batch with progress. A new question needs its receipt."""
+    monkeypatch.setattr(chat, "OUT", OUT)
+    start = ("start_subtask", {"goal": "check"}, "start")
+    question = case == "question"
+
+    def decide(payload):
+        _, results = wire_calls_and_results(payload, protocol)
+        receipts = dict(results)
+        if question:
+            condition = {"question_event_id": json.loads(receipts["a"])["event_id"]}
+        else:
+            condition = {"run": json.loads(receipts["start"])["id"]}
+        wait = ("wait", {"for": [condition]}, "wait")
+        if case == "send_wait":
+            return [SEND, wait]
+        if case == "wait_send":
+            return [wait, SEND]
+        return [wait]
+
+    batches = [[chat.READ if question else start]]
+    if case in {"later_wait", "question"}:
+        batches.append([SEND])
+    batches.append(decide)
+    report, wire = await chat._run(
+        database, tmp_path, vendor, protocol, case, batches, subagents_enabled=True
+    )
+    async with database.read_session() as reader:
+        wait = (
+            (await reader.execute(select(waits).where(waits.c.status == "active"))).mappings().one()
+        )
+        root = (
+            (await reader.execute(select(work).where(work.c.id == wait["work_id"])))
+            .mappings()
+            .one()
+        )
+        child = await reader.scalar(select(work.c.id).where(work.c.parent_work_id == root["id"]))
+    (condition,) = json.loads(wait["conditions_json"])
+    report.update(
+        child=child,
+        condition=condition,
+        owner=root["state"],
+        descriptions={
+            schema["name"]: schema["description"]
+            for tool in wire[-1]["tools"]
+            if (schema := tool.get("function", tool))["name"] in {"send", "manage_task", "wait"}
+        },
+    )
+    chat._write(case, protocol, report)
+    assert report["requests"] == report["invocations"] == len(batches), report
+    assert report["physical"] == ["first"]
+    assert report["events"] == [[report["receipts"][0][1], "first"]]
+    if question:
+        assert report["owner"] == "waiting_user"
+        assert condition["question_event_id"] == report["events"][0][0]
+    else:
+        assert report["owner"] == "waiting_external"
+        assert condition["run_id"] == child and child
 
 
 @chat.dialects
