@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from yuki.capabilities.models import CapabilityDescriptor
@@ -42,9 +44,16 @@ class UnifiedToolCatalogEntry:
 @dataclass(frozen=True, slots=True)
 class UnifiedToolCatalog:
     entries: tuple[UnifiedToolCatalogEntry, ...]
+    _by_name: Mapping[str, UnifiedToolCatalogEntry] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        index: dict[str, UnifiedToolCatalogEntry] = {}
+        for item in self.entries:
+            index.setdefault(item.descriptor.model_name, item)
+        object.__setattr__(self, "_by_name", MappingProxyType(index))
 
     def by_model_name(self, name: str) -> UnifiedToolCatalogEntry | None:
-        return next((item for item in self.entries if item.descriptor.model_name == name), None)
+        return self._by_name.get(name)
 
 
 @dataclass(frozen=True, slots=True)

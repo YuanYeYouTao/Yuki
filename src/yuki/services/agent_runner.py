@@ -522,6 +522,7 @@ class AgentRunner:
         current = session.declaration_hashes(calls) if prior else {}
         results = []
         facts: dict[str, dict[str, Any]] = {}
+        restored_reads: set[str] = set()
 
         async def recorded(call: ToolCall, key: str) -> tuple[str, dict[str, Any] | None]:
             # The original receipt's typed evidence travels with its stored text.
@@ -578,10 +579,14 @@ class AgentRunner:
             await observe_tool_completion(call, fact or {}, reused=reused, batch=coordinated)
             if fact is not None:
                 facts[call.id] = fact
-                if call.id not in paired:
-                    control.observe_evidence(fact)
+                control.observe_pending_result(
+                    fact, restored_reads, reused=reused, paired=call.id in paired
+                )
             results.append((call, result, True))
 
+        # Only this unsettled decision inherits observations from an older activation.
+        for target in restored_reads:
+            control.observe_target_revision(target, None)
         results = list(self._budget_tool_media(tuple(results), transcript, runtime, tools, facts))
         for call, result, _executed in results:
             if call.id not in paired:
@@ -654,6 +659,11 @@ class AgentRunner:
         session = getattr(control, "session", None)
         if session is not None and batch_calls is None:
             session.pending_readonly_keys = {}
+            # Publish the original response before its first dispatch, including
+            # a control read. Admission publishes it atomically for a new owner.
+            # Both ordered segments and recovery use that same pending batch.
+            if not response_saved and session.cutover_initial is None:
+                await session.save("response", calls)
         if (
             control is not None
             and control.current is None
@@ -666,19 +676,9 @@ class AgentRunner:
         ):
             # A preceding explicit start/resume may have failed. Never dispatch
             # the next business segment on the strength of a requested control.
-            response_saved = await control.admit_business_segment(tools, runtime, batch_calls)
-
-        async def save_response(*, after_read: bool = False) -> None:
-            # Admission published this batch. A later readonly result can change its keys.
-            if response_saved and not after_read:
-                return
-            # A paid response being settled already has a durable checkpoint.
-            # A second interruption must reload its original declaration.
-            if session is not None and session.cutover_initial is None:
-                await session.save("response", batch_calls if batch_calls is not None else calls)
+            await control.admit_business_segment(tools, runtime, batch_calls)
 
         if batch_calls is None and BatchPlan.prepare(calls).conflicting_ids:
-            await save_response()
             result = json.dumps(
                 {"ok": False, "executed": False, "error": "duplicate_provider_call_id"}
             )
@@ -691,7 +691,6 @@ class AgentRunner:
             )
 
         if control is not None and control.accepted_ending() in {"failed", "cancelled"}:
-            await save_response()
             return CoordinatedToolResult(
                 tuple(
                     (
@@ -728,7 +727,6 @@ class AgentRunner:
                     chain_id=chain_id,
                     request_sequence=request_sequence,
                     batch_calls=batch_calls if batch_calls is not None else calls,
-                    response_saved=response_saved and index == 0,
                 )
                 mixed_calls.extend(part_result.calls)
                 mixed_evidence.update(part_result.evidence)
@@ -747,8 +745,6 @@ class AgentRunner:
         if calls and calls[0].function.name in WORK_CONTROL_NAMES:
             call = calls[0]
             readonly = call.function.name in READ_ONLY_CONTROLS
-            if not readonly:
-                await save_response()
             invocation = direct_invocations(
                 (call,),
                 runtime,
@@ -774,8 +770,6 @@ class AgentRunner:
                 )
             finally:
                 current_result_capture.reset(token)
-            if readonly:
-                await save_response(after_read=True)
             fact = captured_evidence(
                 capture,
                 tool=call.function.name,
@@ -799,7 +793,6 @@ class AgentRunner:
                 continue
             unique_calls.append(call)
 
-        await save_response()
         coordinated = await self._tool_coordinator.execute_batch(
             tuple(unique_calls),
             tools,

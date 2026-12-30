@@ -20,6 +20,8 @@ if TYPE_CHECKING:
     from yuki.runtime.work_journal import JournalSnapshot
     from yuki.runtime.work_source_guard import WorkSourceGuard
 
+type RecoveryContract = str | Callable[[], Awaitable[str | None]]
+
 
 @dataclass(frozen=True, slots=True)
 class ProtocolRecoveryPreparation:
@@ -29,10 +31,13 @@ class ProtocolRecoveryPreparation:
 
 async def select_protocol_recovery(
     control: WorkControl | None,
-    contract: str | None,
+    contract: RecoveryContract | None,
 ) -> ProtocolRecoveryPreparation | None:
     """Choose exact private recovery before any fresh chat/material selection."""
-    if control is None or control.current is None or contract is None:
+    if control is None or control.current is None:
+        return None
+    contract = await contract() if callable(contract) else contract
+    if contract is None:
         return None
 
     snapshot = await WorkJournal(
@@ -98,7 +103,7 @@ async def prepare_context[T](
     builder: Callable[[], Awaitable[T]],
     control: WorkControl | None,
     *,
-    recovery_contract: str | None = None,
+    recovery_contract: RecoveryContract | None = None,
 ) -> T:
     """Select original protocol recovery before fresh public-history preparation."""
     recovery = await select_protocol_recovery(control, recovery_contract)

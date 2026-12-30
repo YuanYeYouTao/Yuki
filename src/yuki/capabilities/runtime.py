@@ -87,9 +87,9 @@ class TurnCapabilityRuntime:
         visible_names = frozenset(item.model_name for item in visible) & frozenset(
             self._schemas.validators
         )
-        catalog = UnifiedToolCatalog(
-            entries=entries,
-        )
+        catalog = self._registry.catalog
+        if len(entries) != len(catalog.entries):
+            catalog = UnifiedToolCatalog(entries=entries)
         return AuthorizedCatalogSnapshot(
             catalog=catalog,
             requestable_ids=visible_names,
