@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.persistence.database import write_failure_phase
 from yuki.runtime.activation_bindings import ActiveWorkBindings
@@ -35,7 +36,7 @@ def _select_work_candidate(
     work_id: str | None = None,
 ) -> dict[str, Any] | None:
     assignments = []
-    for candidate in sorted(candidates, key=lambda item: item["source_key"] != source_key):
+    for candidate in candidates:
         if work_id is not None and candidate["id"] != work_id:
             continue
         if work_id is None and candidate["source_key"] != source_key:
@@ -63,11 +64,21 @@ async def work_candidate_available(
     generation: int,
     source_key: str,
     source: WorkSource,
+    *,
+    session: AsyncSession | None = None,
 ) -> bool:
     """Read-only preparation hint; activation must reload under its own lease."""
     return (
         _select_work_candidate(
-            await repository.active(conversation_id, generation), source_key, source
+            await repository.active(
+                conversation_id,
+                generation,
+                source_key=source_key,
+                trigger_event_id=source.trigger_event_id,
+                session=session,
+            ),
+            source_key,
+            source,
         )
         is not None
     )
@@ -103,7 +114,13 @@ async def activate_work(
             # Authority is reconstructed by the caller, not copied out of a prior work.
             # A different actor cannot silently take over the original actor's goal.
             candidate = _select_work_candidate(
-                await repository.active(conversation_id, generation),
+                await repository.active(
+                    conversation_id,
+                    generation,
+                    source_key=source_key,
+                    trigger_event_id=source.trigger_event_id,
+                    work_id=work_id,
+                ),
                 source_key,
                 source,
                 work_id=work_id,

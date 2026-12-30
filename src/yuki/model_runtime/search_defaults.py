@@ -20,6 +20,7 @@ def _search_profile(
     for field in (
         "wire_options",
         "search_mode",
+        "read_backend",
         "search_connection",
         "thinking_mode",
         "reasoning_effort",

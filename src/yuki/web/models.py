@@ -9,6 +9,7 @@ from typing import Literal
 
 ExternalSearchBackend = Literal["tavily", "deepseek"]
 SearchBackend = Literal["model", ExternalSearchBackend]
+ReadBackend = Literal["direct", ExternalSearchBackend]
 
 WebSearchTopic = Literal["general", "news"]
 WebSearchTimeRange = Literal["day", "week", "month", "year"]

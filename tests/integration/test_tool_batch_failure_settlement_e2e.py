@@ -44,6 +44,9 @@ F12 the Work lease heartbeat fails while the turn awaits the batch and a call fa
     supervisor receives its own cancellation inside its scope and raises the
     heartbeat failure, as when a serial call is interrupted.
 
+F13 a call cancels its own task at the receipt step. It must have the same
+    settlement as F9, never a synthetic missing tool result.
+
 The artifact records the hash of the code under test and, per scenario, whether
 serial and parallel matched, so a table produced from other code identifies itself.
 """
@@ -150,6 +153,7 @@ FAULTS: dict[str, Any] = {
     "F7_capacity": lambda: [WorkCapacityError("work_protocol_storage_capacity")],
     "F8_conflict": lambda: [WorkConflict("work_activation_obsolete")],
     "F9_inner_cancel": lambda: [asyncio.CancelledError()],
+    "F13_self_cancel": lambda: [asyncio.CancelledError()],
     "F10_outer_cancel": lambda: [MemoryPartitionResolutionError("self_execution_source_missing")],
     "F12_lease_lost": lambda: [MemoryPartitionResolutionError("self_execution_source_missing")],
 }
@@ -194,6 +198,9 @@ class Fault:
                 if position:
                     await fixture.first_failed.wait()
             fixture.first_failed.set()
+            if fixture.fault == "F13_self_cancel":
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
             if fixture.fault in {"F10_outer_cancel", "F12_lease_lost"}:
                 # The turn's cancellation arrives while it awaits this call; the call
                 # fails at its next step. A serial call is awaited by the turn itself,
@@ -386,7 +393,7 @@ async def test_serial_and_parallel_batches_settle_a_post_call_failure_the_same(
     assert settled["parallel"] == settled["serial"]
     # F11: every fault still aborts the turn.
     assert observed["serial"]["model_saw_batch_result"] is False
-    if fault == "F9_inner_cancel":
+    if fault in {"F9_inner_cancel", "F13_self_cancel"}:
         # F9: the cancellation ends the turn: the proactive turn task is cancelled
         # before it settles (left for the lost-attempt path); the private turn raises it.
         if origin == "proactive":

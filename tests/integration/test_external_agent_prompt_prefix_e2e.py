@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import select
 from tests.integration import test_current_material_main_contract as model_fixture
@@ -43,10 +44,10 @@ ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "external-agen
 MARKERS = {"cache_control", "prompt_cache_breakpoint"}
 
 
-
 def _private_start(item: bytes) -> bool:
     """The runtime block, or a rebased wake's first private Work block before it."""
     return b'\\"current_time\\"' in item or b'\\"kind\\":\\"work_current_material\\"' in item
+
 
 def content(value: Any) -> Any:
     """The prompt content of a wire value: cache markers move by design."""
@@ -139,9 +140,7 @@ async def wire(protocol, native_app, monkeypatch):
             ]
             if scripted.content:
                 output.append({"type": "message", "role": "assistant", "content": scripted.content})
-            return provider._parse_response(
-                {"output": output}, provider._request_continuation(request), latency=0
-            )
+            return provider._parse(httpx.Response(200), request, {"output": output})
 
         monkeypatch.setattr(FakeLLMProvider, "complete", responses)
     try:
@@ -508,9 +507,7 @@ async def test_two_delegations_complete_in_reverse_order(wire, native_app, monke
         common = common_prefix(
             [encoded(item) for item in before], [encoded(item) for item in after]
         )
-        history = next(
-            index for index, item in enumerate(before) if _private_start(encoded(item))
-        )
+        history = next(index for index, item in enumerate(before) if _private_start(encoded(item)))
         assert history > 0 and history <= common < len(before), (common, history, len(before))
         cards = [
             json.loads(row["payload_json"])["text"]

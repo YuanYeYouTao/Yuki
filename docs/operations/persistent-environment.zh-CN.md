@@ -18,9 +18,11 @@ Compose 服务 `manager` 管理常驻容器 `yuki-environment`，标签为 `io.y
 
 | 模型调用 | 行为 |
 | --- | --- |
-| `run_command(command, tty?)` | 启动一次。约五秒后仍在运行时，保留返回的 `id`。`tty=true` 开启交互终端 |
+| `run_command(command, tty?, wait_for_result?)` | 启动一次。默认短暂等候退出，约五秒后仍在运行时，保留返回的 `id`。独立命令可设 `wait_for_result=false`，拿到受理回执就继续。`tty=true` 开启交互终端 |
 | `read_command(id, cursor?, wait_seconds?)` | 读取进度、状态与退出码。续读原样传回 `next_cursor`。`wait_seconds` 只改变观察等待时间 |
 | `control_command(id, action, text?)` | `input` 原样写入 `text`，回车需带换行。`interrupt` 发送中断，`cancel` 停止命令，`close` 关闭终端。已写文件保留 |
+
+例如两项检查分别在不同目录中运行，互不依赖，可以在同次回复发起两条 `run_command(wait_for_result=false)`，保存各自的 `id`。用 `read_command` 查看输出，或在 Work 内用 `wait(for=[{"run": id}])` 等待。只有退出回执能证明执行结果。需要前一条命令的产物时，先确认它的结果。
 
 在有归属的 Work 内，`run_command` 的 `on_finish` 由 Bot 处理，Yuki 自己的环境和本人电脑（`device`）含义相同。它不进入 Manager 或 Connector 协议。
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from functools import partial
 from typing import Any, Protocol
 
 from yuki.capabilities.binding import InProcessToolBinding
@@ -115,9 +116,12 @@ class InProcessToolProvider:
         definitions: DefinitionFactory,
         execute: ToolExecutor,
         plugin_read_only: Callable[[str], bool] | None = None,
-        reads: Callable[[dict[str, object]], bool] | None = None,
+        target_descriptor: Callable[
+            [CapabilityDescriptor, dict[str, object]], CapabilityDescriptor | None
+        ]
+        | None = None,
     ) -> None:
-        self._reads = reads
+        self._target_descriptor = target_descriptor
         self._provider_id = provider_id
         self._source = source
         self._definitions = definitions
@@ -157,13 +161,7 @@ class InProcessToolProvider:
             finally:
                 current_invocation.reset(token)
 
-        reads = self._reads
-        reading = replace(
-            descriptor,
-            effect=CapabilityEffect.READ_STATE,
-            risk=CapabilityRisk.READ,
-            idempotency=CapabilityIdempotency.IDEMPOTENT,
-        )
+        resolve = self._target_descriptor
         return replace(
             descriptor,
             provider_id=self._provider_id,
@@ -174,11 +172,7 @@ class InProcessToolProvider:
                 provider_id=self._provider_id,
                 tool_name=tool.name,
                 handler=invoke,
-                target_descriptor=(
-                    None
-                    if reads is None
-                    else lambda arguments: reading if reads(arguments) else None
-                ),
+                target_descriptor=(partial(resolve, descriptor) if resolve is not None else None),
             ),
             parallel_safe=descriptor.risk is CapabilityRisk.READ,
         )

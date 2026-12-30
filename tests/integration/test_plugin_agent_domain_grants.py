@@ -468,11 +468,11 @@ async def test_domain_revocation_during_effect_wait_stops_actual_dispatch(
     waiting, release = asyncio.Event(), asyncio.Event()
     run_effect = chat.run_effect
 
-    async def paused(snapshot, effect):
+    async def paused(snapshot, effect, **kwargs):
         if not waiting.is_set():
             waiting.set()
             await release.wait()
-        return await run_effect(snapshot, effect)
+        return await run_effect(snapshot, effect, **kwargs)
 
     monkeypatch.setattr(chat, "run_effect", paused)
     try:

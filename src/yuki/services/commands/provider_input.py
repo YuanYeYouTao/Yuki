@@ -400,6 +400,7 @@ async def inventory(
                     "search_connection",
                     "search_mode",
                     "search_backend",
+                    "read_backend",
                     "request_model",
                     "dimensions",
                 )
@@ -426,6 +427,7 @@ async def inventory(
                 "search_mode": p.search_mode,
                 "search_connection": p.search_connection,
                 "search_backend": p.search_backend,
+                "read_backend": p.read_backend,
             }
             for name, p in catalog.profiles.items()
         }

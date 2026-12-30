@@ -52,6 +52,7 @@ def _show(action: str, document: dict[str, Any]) -> dict[str, Any]:
                 "mode": profile.get("search_mode", "auto"),
                 "connection": profile.get("search_connection", "auto"),
                 **({"backend": profile["search_backend"]} if profile.get("search_backend") else {}),
+                **({"read": profile["read_backend"]} if profile.get("read_backend") else {}),
             }
             for name, profile in document["profiles"].items()
         },

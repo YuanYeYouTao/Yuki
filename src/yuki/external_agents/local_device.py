@@ -340,11 +340,11 @@ class LocalDeviceService:
                     "action": "exec",
                     "id": request_id,
                     "run_id": run_id,
-                    # on_finish is the Host's: it settles the Work and sends the close.
+                    # The Host owns the first observation and Work settlement.
                     "arguments": {
                         key: value
                         for key, value in args.items()
-                        if key not in {"device_id", "on_finish"}
+                        if key not in {"device_id", "on_finish", "wait_for_result"}
                     },
                 }
             )
@@ -424,6 +424,7 @@ class LocalDeviceService:
         if (
             connection is not None
             and command["action"] == "exec"
+            and args.get("wait_for_result") is not False
             and result.get("admitted") is True
             and result.get("pending")
         ):

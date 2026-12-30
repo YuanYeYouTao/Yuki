@@ -97,7 +97,7 @@ async def test_bridge_reader_uses_web_timeout_without_a_model_request(tmp_path, 
     routed = module.prepare(catalog(main, search), clients)
     token = current_web_model_task.set(ModelTask.CHAT_AGENT)
     try:
-        bridge = routed.bridges[ModelTask.CHAT_AGENT]
+        bridge = routed.routes[ModelTask.CHAT_AGENT].search
 
         async def stalled_download(*_args, **_kwargs):
             await asyncio.Event().wait()
@@ -181,8 +181,8 @@ async def test_explicit_search_backend_works_with_external_chat_and_no_tavily(
     clients = ModelClientPool(secret_overrides={"SEARCH_KEY": "secret"})
     module = WebModule(settings(tmp_path).web, lifecycle=LifecycleRegistry())
     routed = module.prepare(catalog(main, search, backend="model"), clients)
-    assert isinstance(routed.default, NativeSearchBridge)
-    assert routed.default.profile.id == "search"
+    assert isinstance(routed.default.search, NativeSearchBridge)
+    assert routed.default.search.profile.id == "search"
     await routed.close()
     await clients.close()
 
@@ -275,7 +275,7 @@ async def test_model_search_and_page_reading_never_select_tavily_by_key(
     routed = module.prepare(catalog(main, search, backend="model"), clients)
     token = current_web_model_task.set(ModelTask.CHAT_AGENT)
     try:
-        bridge = routed.bridges[ModelTask.CHAT_AGENT]
+        bridge = routed.routes[ModelTask.CHAT_AGENT].search
         assert isinstance(bridge.extractor, DirectPageExtractor)
         result = await routed.search(WebSearchRequest("query"))
         assert result.provider_request_id == "original-search-request"
@@ -652,7 +652,7 @@ async def test_background_profile_does_not_require_unused_search(tmp_path, backg
     clients = ModelClientPool(secret_overrides={"MAIN_KEY": "secret"})
     module = WebModule(settings(tmp_path).web, lifecycle=LifecycleRegistry())
     routed = module.prepare(mixed, clients)
-    assert routed.default is None
-    assert routed.bridges[ModelTask.CHAT_AGENT].profile.id == "main"
+    assert routed.default.search is None
+    assert routed.routes[ModelTask.CHAT_AGENT].search.profile.id == "main"
     await routed.close()
     await clients.close()

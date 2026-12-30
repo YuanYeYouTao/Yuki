@@ -211,6 +211,32 @@ async def test_owner_teaches_a_skill_and_another_chat_uses_it(scene):
     }
 
 
+async def test_use_is_visible_to_the_next_read_in_the_same_response(scene):
+    await scene.say("记成技能", [NEW])
+    await scene.say("先退役", ["skill retire 周报"])
+    old, unused, first, once, second, twice = await scene.say(
+        "读旧版，再用两次，每一步都查看使用情况",
+        [
+            "skill show 周报 1",
+            "skill list retired",
+            "skill show 周报",
+            "skill list",
+            "skill show 周报",
+            "skill list",
+        ],
+    )
+    assert all("按项目分段" in read["output"] for read in (old, first, second))
+    facts = [unused["output"], once["output"], twice["output"]]
+    stored = await skill(scene, "周报")
+    RESULTS["K14_same_batch_usage"] = {
+        "lists": facts,
+        "uses": stored.use_count,
+        "state": stored.status,
+    }
+    assert stored.use_count == 2 and stored.status == "active"
+    assert all(f"用过 {count} 次" in text for count, text in enumerate(facts)), facts
+
+
 async def test_a_correction_makes_a_version_and_rollback_adds_another(scene):
     await scene.say("记成技能", [NEW])
     better = BODY + "\n3. 最后写下周计划。"

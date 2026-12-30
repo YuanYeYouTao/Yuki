@@ -332,6 +332,7 @@ MODEL = Family(
             "<模型配置名>",
             "deepseek_flash",
             message_only=True,
+            ordered=True,
         ),
     ),
     ("模型", "换模型", "主模型", "兜底", "备用", "思考程度", "推理强度", "LLM"),

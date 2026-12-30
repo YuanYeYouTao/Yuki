@@ -255,7 +255,10 @@ class ProtocolStore:
         return json.loads(await self.get_bytes(digest))
 
     async def get_bytes(self, digest: str) -> bytes:
-        content = await asyncio.to_thread(self._path(digest).read_bytes)
+        return await asyncio.to_thread(self._read_bytes, digest)
+
+    def _read_bytes(self, digest: str) -> bytes:
+        content = self._path(digest).read_bytes()
         if hashlib.sha256(content).hexdigest() != digest:
             raise ValueError("work_protocol_object_corrupt")
         return content
@@ -355,19 +358,34 @@ class ProtocolStore:
     async def hydrate(self, manifest: dict[str, Any]) -> dict[str, Any]:
         if manifest.get("format") != "protocol_objects_v1":
             return manifest  # Existing journals migrate on their next paired save.
+        return await _finish_thread(self._hydrate, manifest)
+
+    def _hydrate(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        # One manifest can contain the same file at several logical positions.
+        # Keep occurrences independent and verify afresh on the next restore.
+        decoded: dict[str, Any] = {}
+
+        def read(digest: str) -> Any:
+            if digest in decoded:
+                return deepcopy(decoded[digest])
+            value = json.loads(self._read_bytes(digest))
+            decoded[digest] = value
+            return value
+
         transcript = dict(manifest["transcript"])
-        transcript["items"] = [await self.get(digest) for digest in transcript["items"]]
+        transcript["items"] = [read(digest) for digest in transcript["items"]]
         if transcript["continuation"]:
-            transcript["continuation"] = await self.get(transcript["continuation"])
-        metadata = await self.get(manifest["metadata_ref"])
+            transcript["continuation"] = read(transcript["continuation"])
+        metadata = read(manifest["metadata_ref"])
+        pending = read(manifest["pending_ref"])
         progress = metadata.get("progress", {})
         if "model_observation_refs" in progress:
             progress["model_observations"] = [
-                await self.get(digest) for digest in progress.pop("model_observation_refs")
+                read(digest) for digest in progress.pop("model_observation_refs")
             ]
         return {
             "transcript": transcript,
-            "pending": await self.get(manifest["pending_ref"]),
+            "pending": pending,
             "metadata": metadata,
             "file_media": manifest.get("file_media", []),
         }

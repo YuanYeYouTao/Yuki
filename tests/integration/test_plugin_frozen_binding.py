@@ -166,10 +166,11 @@ async def run():
                 )[0]
                 return json.loads(await backend.execute_call(inv))
 
+            probe = ToolCall("probe", ToolFunction(name, '{"value":"fixture"}'))
             out = {
                 "name": name,
                 "before": {
-                    "parallel": backend.parallel_safe(name, ar),
+                    "parallel": backend.parallel_safe(probe, ar),
                     "side_effecting": backend.is_side_effecting(name, '{"value":"fixture"}', ar),
                     "result": await execute(backend, {"value": "fixture"}, 0),
                 },
@@ -210,7 +211,7 @@ async def run():
             backend.refresh_catalog(ar)
             out["after_risk_change"] = {
                 "running": manager.running_plugin_ids,
-                "parallel": backend.parallel_safe(name, ar),
+                "parallel": backend.parallel_safe(probe, ar),
                 "side_effecting": backend.is_side_effecting(name, '{"value":"fixture"}', ar),
                 "current_adapter_read_only": adapter.is_read_only(name),
                 "result": await execute(backend, {"value": "fixture"}, 2),

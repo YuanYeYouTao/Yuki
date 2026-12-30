@@ -96,7 +96,7 @@ def environment_tools() -> tuple[ChatTool, ...]:
             "文件在 /workspace，有 Bash、Python、Node 与公网，"
             "缺的程序和包可用 apt、pip/npm 安装）；"
             "要交给 view_file、copy_file 或 send 的产物写在 /workspace 下，它们读不到 /tmp 等目录；"
-            "给 device 则在该本人电脑的系统 Shell 执行，只有那台电脑已装的程序。约 5 秒后返回，"
+            "给 device 则在该本人电脑的系统 Shell 执行，只有那台电脑已装的程序。默认最多等约 5 秒，"
             "仍在运行时，任务等退出用 wait(for=[{run: id}])，看输出用 read_command，"
             "不要重新提交。tty=true 支持交互输入。"
             "不用它在本人电脑上模拟键鼠或截屏，界面操作用 computer。",
@@ -119,6 +119,13 @@ def environment_tools() -> tuple[ChatTool, ...]:
                     ),
                 },
                 "tty": {"type": "boolean"},
+                "wait_for_result": {
+                    "type": "boolean",
+                    "description": (
+                        "独立命令可设为 false，受理后立即拿 id，继续启动其他命令。"
+                        "默认短暂等待退出。只影响首次等待，不改变任务结束策略。"
+                    ),
+                },
                 "on_finish": {
                     "type": "string",
                     "enum": ["wait", "keep", "close"],
@@ -321,7 +328,7 @@ def _cursor(value: object, name: str = "cursor") -> int:
 def command_arguments(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Translate a model call to the original task payload for idempotency.
 
-    The Host consumes on_finish before the Manager RPC or the Connector command.
+    The Host separates observation and lifecycle options from command arguments.
     """
     wire: dict[str, Any] = {}
     for key, value in args.items():

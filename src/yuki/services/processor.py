@@ -874,10 +874,8 @@ class MessageProcessor:
                     except (TurnInterruptedError, TurnSupersededError, WorkConflict):
                         return ProcessResult(True, reason="turn_interrupted")
                     if _audio_failed(audio, decision.content or message.text, has_media_input):
-                        sent = await self._send_text(
-                            message, sender, audio.failure_message, turn_snapshot=turn_snapshot
-                        )
-                        return ProcessResult(True, int(sent), "asr_" + audio.error)
+                        # This passive observation has no recipient for a failure reply.
+                        return ProcessResult(True, reason="asr_" + audio.error)
                 observed = _HumanTurn(
                     message,
                     sender,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import logging
 import re
@@ -19,7 +18,7 @@ from nonebot.adapters.onebot.v11 import ActionFailed
 from yuki.adapters.onebot.address import QQ_ADDRESS
 from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.normalizer import forward_nodes
-from yuki.adapters.onebot.sender import parse_onebot_send_receipt
+from yuki.adapters.onebot.sender import image_file, parse_onebot_send_receipt
 from yuki.domain.conversations import ConversationScope
 from yuki.gateway.social import (
     ForwardNode,
@@ -176,7 +175,7 @@ class OneBotSocialOperations:
                 {
                     "type": "image",
                     "data": {
-                        "file": "base64://" + base64.b64encode(media.content).decode("ascii"),
+                        "file": await image_file(media.content),
                         **({"sub_type": 1} if media.emoji else {}),
                     },
                 }

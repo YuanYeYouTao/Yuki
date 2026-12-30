@@ -75,11 +75,20 @@ flowchart LR
   R --> A
 ```
 
-同一模型响应中符合 `parallel_safe` 的读取可并行；修改、发送和不确定效果按现有
-执行围栏处理，工具结果按原 call 顺序追加。工具自身的失败是它的失败结果；调用之后
+同一模型响应中，宿主按实际调用的有效描述符切分连续读取段。风险为读且声明
+`parallel_safe` 的调用在 `max_parallel_calls` 内并发。管理工具按本次命令的目录声明
+区分查询与修改。查询权限与能否并行分别声明。会记录技能使用或生成可观察的试连回执的命令
+按序执行。写入、发送、Work 控制和未知效果隔开读取段，调用结果按原顺序追加。
+
+带会话快照的独立读取可同时进入同一作用域的处理器。每次调用进入后独立复核代次、
+来源、租约和当前权限，不复用同批其他调用的准入。重置、隐私变更等独占请求排到时，
+等待已进入的读取退出，后来的读取不能越过它。取消、超时与验证失败释放本次占用。
+发送仍在 Social 自身的派发边界核对投递资格。
+
+工具自身的失败是它的失败结果。调用之后
 的收尾（回执、结果来源围栏、渲染、journal）抛出且没有记为该调用回执时中止整轮，并行
 段与串行一致：第一个失败取消段内其余调用，抛出该调用自己的异常（不包成
-`ExceptionGroup`），调用内部抛出的 `CancelledError` 同样中止整轮；整轮在等待该段时被取消
+`ExceptionGroup`），调用内部抛出的 `CancelledError` 和调用自行取消任务同样中止整轮。整轮在等待该段时被取消
 （含 Work 租约心跳失败、截止时间）时取消优先传出，由取消方在自己的范围内处理，即使同一
 窗口内另有调用失败，与串行中被取消的在途调用一致。
 普通执行不设每段模型/工具限额；只有根 Work 预算中明确写入的有限额度在每次请求和 T2
@@ -118,7 +127,6 @@ Work 中的 Agent 记忆写把 `memory:<mutation_id>` 与原 effect 在领域提
 原生 steer/respond/cancel/detach 按既有请求 hash、原 Work/action/actor 读取 operation。
 两者复用领域投影，reader 不写、不联网、不重新派发。已保存完整结果仍优先返回原件。
 
-宿主决定并发：只读调用受 `max_parallel_calls` 约束，发送、修改、记忆写和控制为屏障。
 历史未知不阻止新的独立调用；原调用本身处于未知时继续保留恢复边界。
 单项能力不允许或不再授权时，该项如实拒绝，后续独立调用各自核验；不把单项拒绝扩大为整个 Work 撤权。
 真实当前目标取消/失败、全局来源或租约失效、工具关闭与资源拒绝仍按原事实停止旧来源的新效果。
@@ -311,6 +319,7 @@ namespace 与原参数语义判断，切换未收紧也未放宽权限。
 ## 领域入口
 
 - `run_command(secrets=[名称])` 只用于 Yuki 环境。私聊 `/ai secret set` 入站先移除值，私有文件按 Person 保存。执行时按原消息或本人定时任务及当前身份取值，授权或名称缺失时不下发。Bot 在 Manager 私有请求的独立字段中传值，启动进程从管道读取，普通参数、运行记录、命令行均不含值。Supervisor 在输出分段落盘前遮盖原文，重读复用相同记录。最近使用时间记录交给执行路径的时间，不代表命令成功。已编码或改写的输出、自行写文件、同机 root 读取运行中环境变量不在保障范围内。
+- `run_command(wait_for_result=false)` 只省略受理后的首次被动等待。Bot 先登记原参数，Manager 仅通过请求帧的顶层选项决定是否等待，私有环境变量仍走原通道。旧 Manager 可忽略该选项。本机连接器仍须回执 exec，Bot 不再紧接着发首次 read。两端的执行参数都不带该选项。失败、受理未知、排队和退出保留各自含义，`on_finish`、恢复和原运行的所有权不变。
 - `run_command`／`read_command`／`control_command` 共用原 run/回执；run_command 可选 `device` 选择本人电脑，省略继续使用 Manager。read/control 以 `id`（run_command 返回的 id）认原目标，不因当前目录或实例变化切换设备。模型参数在工具边界翻成 Manager wire 参数（device→device_id、id→run_id、cursor 字符串→整数）。普通本机 Shell 不要求 Work；完整访问仅由本机开关授予。control 的 input 发送原样 text；read 的 wait_seconds 只观察，默认不等待，原终态 completion 与游标同时保留。环境默认无强制期限，显式期限按事实执行。`get_environment(device?)` 查看环境或本机状态。`device` 的来源是 `get_tasks(agents={})` 的 `devices[].id`，声明里直接写明（#873）；不存在、已移除或别人的设备在执行处返回 `device_not_found`，离线返回 `device_offline`，都没有执行。read/control 的 `id` 不在 Bot 的设备或原生台账中时交给 Manager 回答（Yuki 环境的运行和 Manager 自己的运行照常读取，没人发过的 ID 为 `run_not_found`），不再报“原目标未确认”的 unknown；读取或查询失败的说明不把它算成原命令失败（#882）。
 - `computer(action, x?, y?, x2?, y2?, dx?, dy?, text?, repeat?, scale?, region?, element?, window?, display?, snapshot?, device?)` 看和操作屏幕（设计历史见 [Computer Use 任务书](../history/2026-11/Computer-Use任务书-2026-11-15.md) §7：`x,y` 是本次截图像素，`scale=1000` 时为 0–1000，越界 `coordinate_out_of_range`；`zoom`、`elements` 与 `screenshot`、`resume` 同为读动作；点击类／`drag`／`scroll` 的 `text` 是按住的修饰键；输入回显 `point`、`scale`、`route`、`hit`（投递前实际落点的命中测试），全屏截图回显 `cursor`；`element`（含 `drag` 的起点）隐含其所属窗口，省略 `window` 时按该窗口执行；前台 `type`／`key` 给 `x,y` 时先在该处点击；`device_not_supported` 附 `cause`；给 `device` 时 `LocalDeviceService` 按连接器 `device_capabilities.computer.features` 对照本次用到的新能力，缺少即 `connector_outdated` 且不发出。`paste`、`wake`、`sleep`、`snapshot`、`restore` 只作用于 Yuki 自己的电脑，给 `device` 时 Bot 返回 `device_not_supported`／`own_computer_only`；`wake`、`sleep`、`snapshot`、`restore`：Manager 在进驱动前分派到环境生命周期，`snapshot`／`restore` 按调用键登记到快照／还原记录并在 worker 中执行，给 `device` 时 Bot 直接返回 `device_not_supported`；省略 `device` 的 `snapshot`／`restore` 与 Desktop 同一操作一样在执行处按当前 actor Person 核超管，否则 `permission_denied` 且不发往 Manager，见[自己的电脑任务书](../history/2026-11/Yuki自己的电脑任务书-2026-11-14.md)），`browser(action, url?, node?, text?, tab?, device?)` 按页面节点操作 Yuki 专用浏览器；两者 `namespace="sandbox.run"`、`effect="write_state"`、不缓存，参数按[任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §5.1 一次冻结。
 

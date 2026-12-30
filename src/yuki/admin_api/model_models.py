@@ -26,7 +26,7 @@ from yuki.model_runtime.models import (
     StructuredOutputMode,
 )
 from yuki.model_runtime.provider_presets import EmbeddingDefaults, SpeechDefaults
-from yuki.web.models import ExternalSearchBackend, SearchBackend
+from yuki.web.models import ExternalSearchBackend, ReadBackend, SearchBackend
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -59,6 +59,7 @@ class ModelProfileDocument(TypedDict, total=False):
     structured_output_mode: StructuredOutputMode
     search_mode: ModelSearchMode | None
     search_backend: ExternalSearchBackend | None
+    read_backend: ReadBackend | None
     search_connection: str | None
     capabilities: list[ModelCapability]
     wire_options: ChatWireOptions | None

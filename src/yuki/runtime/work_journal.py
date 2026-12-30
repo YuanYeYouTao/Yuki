@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, update
@@ -234,7 +234,6 @@ class WorkJournal:
             if not isinstance(payload, dict) or not isinstance(payload.get("metadata", {}), dict):
                 raise ValueError("invalid_work_journal_metadata")
             file_media = set(payload.get("file_media", []))
-            result["payload_json"] = json.dumps(payload, ensure_ascii=False)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             # A failed read of a dispatched record has no evidence distinguishing
             # staged mail from a fresh delivery. An unread orphan can still recover.
@@ -346,9 +345,10 @@ class WorkJournal:
                 raise JournalUnavailable("work_journal_media_missing") from exc
             try:
                 payload = hydrate(payload, blobs)
-                result["payload_json"] = json.dumps(payload, ensure_ascii=False)
             except (ValueError, KeyError) as exc:
                 raise JournalUnavailable("work_journal_media_missing") from exc
+        if payload is not None:
+            result["payload_json"] = json.dumps(payload, ensure_ascii=False)
         if source_changed or contract_changed or lost_response:
             reason = "lost_response" if lost_response else "contract_changed"
             keep = retain_original if source_changed else settle
@@ -400,7 +400,15 @@ class WorkJournal:
             "chain_id": transcript.chain_id,
             "messages_count": len(request.messages),
             "items": encoded_items,
-            "continuation": asdict(request.continuation) if request.continuation else None,
+            # externalize already copies each nested JSON value in wire order.
+            "continuation": (
+                {
+                    field.name: getattr(request.continuation, field.name)
+                    for field in fields(request.continuation)
+                }
+                if request.continuation
+                else None
+            ),
         }
         blobs: dict[str, bytes] = {}
         # Opaque Responses items retain insertion order all the way to the next
@@ -908,24 +916,27 @@ class WorkJournal:
         if work_id is None:
             raise WorkConflict("work_effect_missing")
         await self.objects.refresh_policy()
+        # Other calls can be preparing media for the same Work. Only this receipt
+        # may publish its files. The database still owns the common GC fence.
+        objects = ProtocolStore(self.repository.database, policy=self.objects.policy)
         blobs: dict[str, bytes] = {}
         prepared = externalize([asdict(image) for image in images], blobs)
         for digest, content in blobs.items():
-            if await self.objects.put_bytes(content) != digest:
+            if await objects.put_bytes(content) != digest:
                 raise JournalUnavailable("work_effect_media_corrupt")
-        media_ref = await self.objects.put(prepared)
+        media_ref = await objects.put(prepared)
         private_receipt = {
             **receipt,
             "result": str(receipt["result"]),
             "media_result_ref": media_ref,
         }
-        async with self.objects.publication(work_id) as prepared_protocol:
+        async with objects.publication(work_id) as prepared_protocol:
             await self.repository.record_effect(
                 key,
                 state,
                 private_receipt,
                 prepared_protocol=prepared_protocol,
-                protocol_policy=self.objects.policy,
+                protocol_policy=objects.policy,
                 media_source=media_source,
             )
 
