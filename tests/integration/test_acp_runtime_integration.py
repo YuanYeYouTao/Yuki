@@ -421,14 +421,23 @@ async def test_two_sessions_keep_same_uuid_work_inputs_in_their_original_mailbox
     env = acp_runtime
 
     def respond(request):
-        name, arguments = (
-            ("wait", {"for": [{"message": True}]})
-            if request.messages[-1].role == "tool"
-            else (
-                "manage_task",
-                {"action": "start", "goal": "Keep this ACP session's original Work"},
+        # Runtime context can follow the start receipt in the same request.
+        starts = [
+            call.id
+            for message in request.messages
+            for call in message.tool_calls
+            if call.function.name == "manage_task"
+        ]
+        if starts:
+            (start_id,) = starts
+            (receipt,) = (
+                m for m in request.messages if m.role == "tool" and m.tool_call_id == start_id
             )
-        )
+            assert json.loads(receipt.content)["status"] == "running"
+            name, arguments = "wait", {"for": [{"message": True}]}
+        else:
+            name = "manage_task"
+            arguments = {"action": "start", "goal": "Keep this ACP session's original Work"}
         return ChatResponse(
             content="",
             latency_seconds=0,

@@ -698,53 +698,63 @@ class Slow:
 async def test_a_long_drawing_leaves_other_chats_alone(database, tmp_path, monkeypatch):
     monkeypatch.setattr(drawing_service, "FOREGROUND_SECONDS", 0.2)
     slow = Slow(drawn(picture(BLUE)))
+    started, read, seen, delivered = {}, {}, [], {}
 
-    def model(body: dict[str, Any]) -> Any:
-        if not any(item["function"]["name"] == "draw" for item in body.get("tools") or ()):
-            return chat_answer("ok")
-        answered = {item.get("tool_call_id") for item in body["messages"]}
-        if "sandbox_completion" in str(body["messages"]):  # woken by the finished drawing
-            if "read-1" not in answered:
-                return call("read_command", {"id": started[0]["id"]}, "read-1")
-            if "send-1" not in answered:
-                read.append((tool_result(body, "read-1"), pictures_in(body)))
-                made = read[0][0]["images"][0]["path"]
-                return call("send", {"file": {"path": made}}, "send-1")
-        elif "群里的问题" in str(body["messages"][-1]) or "group-send" in answered:
-            if "group-send" not in answered:
-                return call("send", {"text": "群里的回答"}, "group-send")
-        elif "draw-1" not in answered:
-            return call("draw", {"prompt": "一片海"}, "draw-1")
-        elif "wait-1" not in answered:
-            started.append(tool_result(body, "draw-1"))
-            return call("wait", {"for": [{"run": started[0]["id"]}]}, "wait-1")
+    def wait_for_drawing(body):
+        started.update(tool_result(body, "draw-1"))
+        return call("wait", {"for": [{"run": started["id"]}]}, "wait-1")
+
+    def send_picture(body):
+        read.update(tool_result(body, "read-1"))
+        seen.extend(pictures_in(body))
+        return call("send", {"file": {"path": read["images"][0]["path"]}}, "send-1")
+
+    def finish(body):
+        delivered.update(tool_result(body, "send-1"))
         return chat_answer("done")
 
-    started, read = [], []
+    model = Script(call("draw", {"prompt": "一片海"}, "draw-1"), wait_for_drawing)
     with OneApiVendor({"/chat/completions": model, "/images/generations": slow}) as vendor:
         async with drawing_scene(
             database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
         ) as scene:
             await scene.say("画一片海", "ask")
             await until(slow.asked.is_set)
+            model.steps.append(call("send", {"text": "群里的回答"}, "group-send"))
             await scene.say("群里的问题", "other", group=True)
             await until(lambda: scene.sent())
             meanwhile = [part["type"] for part in scene.sent()]
-            still_drawing = not slow.release.is_set()
+            (run,) = await _runs(database)
+            still_drawing = run["run_id"] == started["id"] and run["completion_json"] is None
+            # The run signal can wake Main before the separate completion notification.
+            model.steps.extend(
+                (call("read_command", {"id": started["id"]}, "read-1"), send_picture, finish)
+            )
             slow.release.set()
-            await until(lambda: any(part["type"] == "image" for part in scene.sent()))
+            await until(lambda: delivered)
+            sends = [
+                (action, [part["type"] for part in params["message"]])
+                for action, params in scene.env.bot.calls
+                if action in {"send_private_msg", "send_group_msg"}
+            ]
         requests = image_requests(vendor)
     facts = {
-        "started": {**started[0], "id": "…"},
+        "started": {**started, "id": "…"},
         "other_chat_answered_while_drawing": still_drawing and meanwhile == ["text"],
-        "read": {key: value for key, value in read[0][0].items() if key not in {"id", "images"}},
-        "seen": [color_of(item) for item in read[0][1]],
+        "read": {key: value for key, value in read.items() if key not in {"id", "images"}},
+        "original_run": read["id"] == started["id"],
+        "seen": [color_of(item) for item in seen],
+        "platform": sends,
+        "delivery": delivered["status"],
         "requests": len(requests),
         "usage": [[row["success"], row["total_tokens"]] for row in usage(database)],
     }
     save("long-drawing", facts)
     assert facts["started"]["status"] == "running", facts
     assert facts["other_chat_answered_while_drawing"], facts  # D13
+    assert facts["original_run"] and facts["read"]["status"] == "succeeded", facts
+    assert sends == [("send_group_msg", ["text"]), ("send_private_msg", ["image"])], facts
+    assert facts["delivery"] == "succeeded", facts
     assert facts["seen"] == ["blue"] and facts["requests"] == 1, facts
     assert facts["usage"] == [[1, 120]], facts  # D16: recorded after the turn that asked
 

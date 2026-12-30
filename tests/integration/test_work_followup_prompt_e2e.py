@@ -25,7 +25,6 @@ writes test-results/tool-result-delivery/<node digest>/attempt-*/evidence.json.
 
 import asyncio
 import json
-import re
 
 from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
@@ -34,20 +33,19 @@ from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_scoped_event
 
 from yuki.domain.conversations import ConversationScope
+from yuki.prompting import CORE_CONTRACT
+from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait_schema import waits
 
 
-def _system(request):
-    return "\n".join(message.content for message in request.messages if message.role == "system")
-
-
-def _guidance(request, *words):
-    return [
-        sentence
-        for sentence in re.split(r"[。\n]", _system(request))
-        if all(word in sentence for word in words)
-    ]
+def _check_contract(request, facts):
+    facts["core_contract_count"] = sum(
+        message.content.count(CORE_CONTRACT)
+        for message in request.messages
+        if message.role == "system"
+    )
+    assert facts["core_contract_count"] == 1, facts
 
 
 async def test_unquoted_recipient_correction(
@@ -142,16 +140,7 @@ async def test_unquoted_recipient_correction(
     assert facts["sent"] == "unknown" and facts["checked"] in {"unknown", "uncertain"}
 
     facts["original_work_resumed"] = finished["id"] == original["id"]
-    neutral = provider.entered[3]
-    facts["guidance"] = {
-        "ask_by_receipt": _guidance(neutral, "send", "wait", "question_event_id"),
-        "explicit": _guidance(neutral, "整条", "resume", "event_id"),
-        "wake_only": _guidance(neutral, "唤醒", "不", "交回"),
-        "no_probe": _guidance(neutral, "试发"),
-        "verify_uncertain": _guidance(neutral, "operation_id", "read_chat", "不重发"),
-    }
-    assert "wait 等待 message" not in _system(neutral)
-    assert all(facts["guidance"].values()), facts
+    _check_contract(provider.entered[3], facts)
 
 
 async def test_split_corrections_from_independent_request(
@@ -170,7 +159,8 @@ async def test_split_corrections_from_independent_request(
                 return call("get_tasks", {}, "check")
             case 3:
                 assert all(f"event_id={event}" in scene._plain(request) for event in events)
-                facts["batch_guidance"] = scene._plain(request).count("单独回答它用")
+                guidance = current_work_control.get().interjection_guidance
+                facts["batch_guidance"] = scene._plain(request).count(guidance)
                 split = {"action": "start", "event_id": events[1], "goal": other}
                 return call("manage_task", split, "split")
             case _:
@@ -197,10 +187,7 @@ async def test_split_corrections_from_independent_request(
     decisions = {row["event_id"]: row["disposition"] for row in rows}
     facts["decisions"] = [decisions[event] for event in events]
     assert facts["decisions"] == ["closed", "transferred", "closed"]
-    request = provider.entered[2]
-    facts["correct_in_place"] = _guidance(request, "补充或更正", "按最新要求")
-    facts["split_by_event"] = _guidance(request, "独立", "event_id", "start")
-    assert facts["correct_in_place"] and facts["split_by_event"]
+    _check_contract(provider.entered[2], facts)
     assert facts["batch_guidance"] == 1
 
 
@@ -271,7 +258,4 @@ async def test_forward_recipient_to_auto_admitted_work_while_busy(
         for owner, request in zip(provider.ownership, provider.entered, strict=True)
     )
     assert facts["resumed_with_correction"]
-    facts["explicit_forward"] = _guidance(
-        provider.entered[5], "移动", "另一", "resume", "event_id", "text"
-    )
-    assert facts["explicit_forward"]
+    _check_contract(provider.entered[5], facts)
