@@ -443,6 +443,25 @@ class AgentRunner:
         if len(carried) > frames or sum(len(url) for url in carried) > limit:
             raise WorkCapacityError("media_request_budget_exceeded")
 
+    def _media_room(
+        self, transcript: TurnTranscript, runtime: AgentRuntime, tools: AgentToolBackend | None
+    ) -> tuple[int, int]:
+        """Remaining frames and bytes beside non-replaceable images."""
+        sequence = transcript.request()
+        fixed = tuple(
+            image.data_url
+            for image in request_media(
+                ChatRequest(
+                    messages=sequence.messages,
+                    continuation=sequence.continuation,
+                    continuation_items=sequence.items,
+                )
+            )
+            if not image.observation
+        )
+        frames, limit = self._media_limits(runtime, tools)
+        return frames - len(fixed), limit - sum(len(url) for url in fixed)
+
     def _budget_tool_media(
         self,
         batch: tuple[tuple[ToolCall, str, bool], ...],
@@ -458,20 +477,7 @@ class AgentRunner:
         """
         if not any(result_images(result) for _, result, _ in batch):
             return batch
-        sequence = transcript.request()
-        fixed = tuple(
-            image.data_url
-            for image in request_media(
-                ChatRequest(
-                    messages=sequence.messages,
-                    continuation=sequence.continuation,
-                    continuation_items=sequence.items,
-                )
-            )
-            if not image.observation
-        )
-        frames, limit = self._media_limits(runtime, tools)
-        size = sum(len(url) for url in fixed)
+        frames, limit = self._media_room(transcript, runtime, tools)
         output = []
         for call, result, executed in batch:
             images = result_images(result)
@@ -479,10 +485,7 @@ class AgentRunner:
                 error = None
                 if ModelCapability.IMAGE_INPUT not in self._models.capabilities(self._task):
                     error = "image_capability_unavailable"
-                elif (
-                    len(fixed) + len(images) > frames
-                    or size + sum(len(image.data_url) for image in images) > limit
-                ):
+                elif len(images) > frames or sum(len(image.data_url) for image in images) > limit:
                     error = "media_request_budget_exceeded"
                 if error:
                     outcome = json.loads(result)

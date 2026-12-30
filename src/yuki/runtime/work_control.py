@@ -18,7 +18,7 @@ from sqlalchemy.dialects.sqlite import insert
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.audio import transcript_context
-from yuki.domain.messages import ChatMessage, ChatTool, ToolCall
+from yuki.domain.messages import ChatImage, ChatMessage, ChatTool, ToolCall
 from yuki.execution_trace.phases import turn_detail
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import same_person_condition, same_person_id
@@ -888,6 +888,8 @@ class WorkControl:
         attempt: str,
         *,
         observed_event_ids: frozenset[int] = frozenset(),
+        input_budget: Callable[[], Awaitable[Callable[[ChatMessage], bool]]] | None = None,
+        image_input: bool = True,
     ) -> tuple[ChatMessage, ...]:
         pending = await self.pending()
         if pending and not pending[0]["ready"]:
@@ -897,10 +899,19 @@ class WorkControl:
         elided: dict[int, ChatMessage] = {}
         explained_interjection = False
         messages = []
-        size = 0
+        present_images: tuple[ChatImage, ...] | None = None
+        # Only a choice between inputs needs a budget. Keep a single input
+        # whole, including when it needs the normal request compaction path.
+        fits = (
+            await input_budget()
+            if input_budget and len(pending) > 1 and pending[1]["ready"]
+            else None
+        )
         for item in pending:
             if not item["ready"]:
                 break
+            signal_events: list[int] = []
+            presented: list[int] = []
             payload = json.loads(item["payload_json"])
             text = str(payload.get("text", ""))
             if payload.get("signal"):
@@ -964,8 +975,7 @@ class WorkControl:
                                     "直接请求另行处理。answers 仅供核对原问题的回答，"
                                     "不要重复执行或答复整条请求。"
                                 )
-                                if self.session is not None:
-                                    self.session.event_ids.extend(answers)
+                                signal_events.extend(answers)
                         if replies:
                             from yuki.runtime.work_replies import asked_answers
 
@@ -983,8 +993,7 @@ class WorkControl:
                                 "answers 是被问到的人对你原问题的回答，据此继续你的工作。"
                                 "那条消息在它自己的对话里另行处理，不要重复答复。"
                             )
-                            if self.session is not None:
-                                self.session.event_ids.extend(said)
+                            signal_events.extend(said)
                         scope = await reader.get(
                             CanonicalConversationModel, self.lease.conversation_id
                         )
@@ -1034,13 +1043,9 @@ class WorkControl:
                             for identity in requests
                         ]
                     text = json.dumps(signal, ensure_ascii=False)
-                    if self.session is not None:
-                        self.presented_events.update(
-                            identity for identity in ids if identity in bodies
-                        )
-                        self.session.event_ids.extend(
-                            identity for identity in (*ids, *hidden) if identity in bodies
-                        )
+                    presented = [identity for identity in ids if identity in bodies]
+                    signal_events.extend(presented)
+                    signal_events.extend(identity for identity in hidden if identity in bodies)
 
             # A signal carries its own wait/conditions; a shown anchor is no
             # reason to drop it. Only an ordinary message is deduplicated.
@@ -1084,38 +1089,39 @@ class WorkControl:
                     "结合原目标吸收补充并继续处理，按实际需要答复或更新进展]\n"
                     f"{text}"
                 )
-            if size + len(content.encode()) > 8192 and selected:
+            images = await self.repository.input_images(item) if payload.get("images") else ()
+            if images and already_visible and self.session and self.session.transcript:
+                if present_images is None:
+                    present_images = tuple(
+                        image
+                        for message in self.session.transcript.request().messages
+                        for image in message.images
+                    )
+                images = tuple(image for image in images if image not in present_images)
+            if images and not image_input:
+                content += "\n[本次输入的图片或视频帧未读取：当前模型连接不支持图片输入。]"
+                images = ()
+            message = ChatMessage(role="user", content=content, images=images)
+            within_budget = fits is None or fits(message)
+            if not within_budget and selected:
                 break
-            # This is a batching quantum, not permission to erase a user's
-            # requirements. One oversized input stays whole; capacity planning
-            # either admits it or preserves the original Work with an explanation.
-            size += len(content.encode())
+            # Resolving a signal for sizing does not present its events.
+            messages.append(message)
             selected.append(item["id"])
             if already_visible and text:
                 elided[item["event_id"]] = ChatMessage(
                     "user", f"[Work input_id={item['id']} event_id={item['event_id']} 原文]\n{text}"
                 )
             if self.session is not None:
+                self.session.event_ids.extend(signal_events)
+                self.presented_events.update(presented)
                 self.session.input_ids.append(item["id"])
                 if item["event_id"] is not None:
                     self.presented_events.add(item["event_id"])
                     self.session.event_ids.append(item["event_id"])
                     self.session.public_event_ids.add(item["event_id"])
-            images = await self.repository.input_images(item)
-            if already_visible and self.session is not None and self.session.transcript is not None:
-                present_images = tuple(
-                    image
-                    for message in self.session.transcript.request().messages
-                    for image in message.images
-                )
-                images = tuple(image for image in images if image not in present_images)
-            messages.append(
-                ChatMessage(
-                    role="user",
-                    content=content,
-                    images=images,
-                )
-            )
+            if not within_budget:
+                break
         if selected:
             assert self.current is not None
             business_inputs = await self.repository.has_pending_business_inputs(

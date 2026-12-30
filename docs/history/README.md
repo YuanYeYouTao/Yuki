@@ -15,6 +15,7 @@
 
 ## 2026-12
 
+- [12-30 大结果与等待信号同轮装配](2026-12/work-input-capacity.md)
 - [12-30 发送回执与网关异常](2026-12/outbox-ack-followup.md) · [ACP 断轮与委派状态](2026-12/acp-reconcile.md) · [等待信号与根任务唤醒](2026-12/work-wake-followup.md) · [发送与任务收尾](2026-12/work-send-followup.md)
 - [12-30 私聊切换供应商后的实际请求验收](2026-12/provider-consumers.md)
 - [12-30 开放群语音按需转写](2026-12/voice-admission.md) · [顺序多轮检查点](2026-12/checkpoint-growth.md) · [多轮协议回放](experiments/checkpoint-2026-12-30/) · [Codex 实例订阅额度](2026-12/subscription-limits.md)
