@@ -8,18 +8,29 @@ derives from what was actually sent, so a replaced image stays replaced.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest
+from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest, ProviderContinuation
+from yuki.llm.base import LLMInvalidRequestError
 
 # Claude refuses a request of more than 20 images when any side exceeds 3,000 px,
 # and prepared images may be larger than that.
 _PROTOCOL_MAX_IMAGES = {"anthropic_messages": 20}
 
-# One tool observation: its call ID and pixels.
-type ObservationKey = tuple[str | None, tuple[str, ...]]
+# Chain and original entry, stable when compact cuts a payload back to a delta.
+type ObservationKey = tuple[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class MediaReplay:
+    """Translate the current wire positions back to the existing Host journal."""
+
+    positions: Mapping[int, int]
+    delta_start: int
+    entry: Callable[[int], ChatMessage]
+
 
 TOOL_MEDIA_OBSERVATION = "[Host 工具媒体观察：call_id="
 MEDIA_NOT_CARRIED = (
@@ -83,14 +94,12 @@ def tool_media_observation(call_id: str, images: tuple[ChatImage, ...]) -> ChatM
 
 
 def is_tool_media_observation(message: ChatMessage) -> bool:
-    return message.role == "user" and (message.content or "").startswith(TOOL_MEDIA_OBSERVATION)
-
-
-def observation_call_id(text: str) -> str | None:
-    """The tool call an observation text belongs to."""
-    if not text.startswith(TOOL_MEDIA_OBSERVATION):
-        return None
-    return text[len(TOOL_MEDIA_OBSERVATION) :].split("；", 1)[0]
+    text = message.content or ""
+    # finalize_initial wraps the private Host blocks of a resumed Work in
+    # whitespace. A public message retains its own original leading text.
+    if message.chat_span == (0, 0):
+        text = text.lstrip()
+    return message.role == "user" and text.startswith(TOOL_MEDIA_OBSERVATION)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,18 +115,17 @@ class _Group:
     area: str
     index: int
     images: tuple[str, ...]
-    call_id: str | None
+    observation: bool
     # Appended after the model's last response: no request has carried it yet.
     new: bool
 
-    @property
-    def observation(self) -> bool:
-        return self.call_id is not None
-
-    @property
-    def key(self) -> ObservationKey:
-        """This observation: a service may use one call ID again for another image."""
-        return self.call_id, self.images
+    def key(self, request: ChatRequest, replay: MediaReplay) -> ObservationKey:
+        entry = self.index
+        if self.area == "payload":
+            entry = replay.positions[self.index]
+        elif self.area == "items":
+            entry += replay.delta_start
+        return request.request_chain_id, entry
 
 
 def _parts_key(protocol: str) -> str:
@@ -179,6 +187,30 @@ def _text_part(protocol: str, text: str) -> dict[str, Any]:
     return {"type": "input_text" if protocol == "responses" else "text", "text": text}
 
 
+def replay_slots(
+    continuation: ProviderContinuation, start: int = 0
+) -> Iterator[tuple[int, list[Any]]]:
+    """User image slots in uncoalesced wire order. Indexing never copies base64."""
+    payload = continuation.payload
+    if not isinstance(payload, tuple):
+        return
+    protocol = continuation.protocol
+    for index in range(start, len(payload)):
+        item = payload[index]
+        parts = _wire_parts(protocol, item) if isinstance(item, dict) else None
+        if parts and any(_is_wire_image(protocol, part) for part in parts):
+            yield index, parts
+
+
+def replay_images(
+    continuation: ProviderContinuation,
+) -> Iterator[tuple[int, str | None, tuple[str, ...]]]:
+    protocol = continuation.protocol
+    for index, parts in replay_slots(continuation):
+        images = tuple(url for part in parts if (url := _wire_image(protocol, part)) is not None)
+        yield index, _wire_text(protocol, parts[0]), images
+
+
 def _groups(request: ChatRequest) -> list[_Group]:
     answered = max(
         (index for index, message in enumerate(request.messages) if message.role == "assistant"),
@@ -189,39 +221,24 @@ def _groups(request: ChatRequest) -> list[_Group]:
             "messages",
             index,
             tuple(image.data_url for image in message.images),
-            _message_call_id(message),
+            is_tool_media_observation(message),
             new=request.continuation is None and index > answered,
         )
         for index, message in enumerate(request.messages)
         if message.images
     ]
     continuation = request.continuation
-    if continuation is not None and isinstance(continuation.payload, tuple):
-        protocol = continuation.protocol
-        for index, item in enumerate(continuation.payload):
-            parts = _wire_parts(protocol, item) if isinstance(item, dict) else None
-            if not parts:
-                continue
-            images = tuple(
-                url for part in parts if (url := _wire_image(protocol, part)) is not None
-            )
-            if images:
-                first = _wire_text(protocol, parts[0])
-                groups.append(
-                    _Group(
-                        "payload",
-                        index,
-                        images,
-                        observation_call_id(first) if first is not None else None,
-                        new=False,
-                    )
-                )
+    if continuation is not None:
+        groups.extend(
+            _Group("payload", index, images, (text or "").startswith(TOOL_MEDIA_OBSERVATION), False)
+            for index, text, images in replay_images(continuation)
+        )
     groups.extend(
         _Group(
             "items",
             index,
             tuple(image.data_url for image in item.images),
-            _message_call_id(item),
+            is_tool_media_observation(item),
             new=True,
         )
         for index, item in enumerate(request.continuation_items)
@@ -230,8 +247,25 @@ def _groups(request: ChatRequest) -> list[_Group]:
     return groups
 
 
-def _message_call_id(message: ChatMessage) -> str | None:
-    return observation_call_id(message.content or "") if message.role == "user" else None
+def source_groups(
+    request: ChatRequest, replay: MediaReplay
+) -> Iterator[tuple[ObservationKey | None, tuple[ChatImage, ...]]]:
+    """Resolve the carried occurrences by position, never by a pixel match."""
+    for group in _groups(request):
+        if group.area == "payload":
+            position = replay.positions.get(group.index)
+            if position is None:
+                raise LLMInvalidRequestError("missing original media source")
+            message = replay.entry(position)
+            if tuple(image.data_url for image in message.images) != group.images:
+                raise LLMInvalidRequestError("missing original media source")
+        elif group.area == "messages":
+            message = request.messages[group.index]
+        else:
+            item = request.continuation_items[group.index]
+            assert isinstance(item, ChatMessage)
+            message = item
+        yield group.key(request, replay) if group.observation else None, message.images
 
 
 def without_wire_media(protocol: str, payload: tuple[object, ...]) -> tuple[list[object], int]:
@@ -298,7 +332,8 @@ def carry_request_media(
     max_frames: int,
     max_bytes: int,
     replaced: set[ObservationKey],
-    withheld: Mapping[str, str] | None = None,
+    withheld: Mapping[ObservationKey, str],
+    replay: MediaReplay,
 ) -> ChatRequest:
     """Replace the oldest tool media observations once they exceed the frame/byte limits.
 
@@ -307,10 +342,9 @@ def carry_request_media(
 
     ``replaced`` holds the observations cut so far in this activation; this adds
     to it, and a dialect that rebuilds requests from original pixels repeats them.
-    ``withheld`` maps observation call IDs whose source failed validation to
+    ``withheld`` maps occurrences whose source failed validation to
     the reason; those become text first and use none of the limits.
     """
-    withheld = withheld or {}
     groups = _groups(request)
     fixed = [url for group in groups if not group.observation for url in group.images]
     room = max_frames - len(fixed)
@@ -318,17 +352,21 @@ def carry_request_media(
     notes: dict[tuple[str, int], str] = {}
     carried: list[_Group] = []
     for group in groups:
-        if group.call_id is None:
+        if not group.observation:
             continue
-        if group.call_id in withheld:
-            notes[(group.area, group.index)] = media_source_withheld(withheld[group.call_id])
-        elif group.key in replaced:
+        if group.area == "payload" and group.index not in replay.positions:
+            notes[(group.area, group.index)] = media_source_withheld("original_source_unavailable")
+            continue
+        position = group.key(request, replay)
+        if position in withheld:
+            notes[(group.area, group.index)] = media_source_withheld(withheld[position])
+        elif position in replaced:
             notes[(group.area, group.index)] = MEDIA_NOT_CARRIED
         else:
             carried.append(group)
     for group in _excess(carried, room, byte_room):
         notes[(group.area, group.index)] = MEDIA_NOT_CARRIED
-        replaced.add(group.key)
+        replaced.add(group.key(request, replay))
     if not notes:
         return request
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -52,11 +51,8 @@ from yuki.llm.base import (
 from yuki.llm.request_media import (
     MediaSourceUnavailable,
     ObservationKey,
-    RequestImage,
     carry_request_media,
-    is_tool_media_observation,
-    observation_call_id,
-    request_media,
+    source_groups,
 )
 from yuki.model_runtime.capacity import estimate_request_tokens
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
@@ -124,9 +120,9 @@ class TurnState:
     # This activation's responses when no Work session records them.
     response_observations: list[dict[str, Any]] = field(default_factory=list)
     coordinated: CoordinatedToolResult = field(default_factory=lambda: CoordinatedToolResult((), 0))
-    # Tool observations whose source failed validation, by call ID: their
+    # Tool observations whose source failed validation, by occurrence: their
     # pixels stop riding along in this activation; the reason stays visible.
-    withheld_media: dict[str, str] = field(default_factory=dict)
+    withheld_media: dict[ObservationKey, str] = field(default_factory=dict)
     # Tool observations cut to make room; they stay text afterwards.
     replaced_media: set[ObservationKey] = field(default_factory=set)
     # The last Main request with provider usage: its chain, local estimate and
@@ -149,24 +145,10 @@ def _dispatch_media(
     if request.continuation is None:
         images = tuple(image for message in request.messages for image in message.images)
         return images, tuple(image.data_url for image in images)
-    # Native continuations encode pixels without their Host sources. Match each
-    # occurrence once in the same newest-first order as carry_request_media.
-    # Fixed inputs never consume the allowance of a same-pixel tool observation.
-    carried = request_media(request)
-    if not carried:
-        return (), ()
-    remaining = Counter(carried)
-    selected = []
-    for message in reversed(transcript.portable_entries()):
-        if not isinstance(message, ChatMessage) or not message.images:
-            continue
-        observation = is_tool_media_observation(message)
-        for image in reversed(message.images):
-            key = RequestImage(image.data_url, observation)
-            if remaining[key]:
-                selected.append(image)
-                remaining[key] -= 1
-    return tuple(reversed(selected)), tuple(image.data_url for image in carried)
+    images = tuple(
+        image for _, group in source_groups(request, transcript.replay_media) for image in group
+    )
+    return images, tuple(image.data_url for image in images)
 
 
 @dataclass(slots=True)
@@ -660,26 +642,32 @@ class TurnExecution:
                 # Nothing was reserved or sent: validation is admission's first step.
                 self.state.withheld_media.update(withheld)
 
-    def _withheld_observations(self, exc: MediaSourceUnavailable) -> dict[str, str] | None:
-        """Observation calls newly withheld for ``exc``, or None when it cannot apply.
-
-        Only tool observations can stop riding along; a failing fixed or inbound
-        image, or a retry of an admitted request, keeps the original failure.
-        """
+    def _withheld_observations(
+        self, exc: MediaSourceUnavailable
+    ) -> dict[ObservationKey, str] | None:
+        """Only newly failed observations may be omitted before admission."""
         if exc.after_admission:
             return None
+        transcript = self.state.transcript
+        sequence = transcript.request()
+        request = self._carry_media(
+            ChatRequest(
+                messages=sequence.messages,
+                continuation=sequence.continuation,
+                continuation_items=sequence.items,
+                request_chain_id=transcript.chain_id,
+            )
+        )
         remaining = dict(exc.failures)
-        found: dict[str, str] = {}
-        for message in self.state.transcript.portable_entries():
-            if not isinstance(message, ChatMessage) or not is_tool_media_observation(message):
-                continue
-            call_id = observation_call_id(message.content or "")
-            for image in message.images:
-                if image in exc.failures and call_id is not None:
-                    found.setdefault(call_id, exc.failures[image])
+        found: dict[ObservationKey, str] = {}
+        for key, images in source_groups(request, transcript.replay_media):
+            for image in images:
+                if image in exc.failures:
+                    if key is None:
+                        return None
+                    found.setdefault(key, exc.failures[image])
                     remaining.pop(image, None)
-        new = {key: value for key, value in found.items() if key not in self.state.withheld_media}
-        return new if new and not remaining else None
+        return found if found and not remaining else None
 
     async def _request(self, request_index: int) -> ChatResponse | End:  # noqa: C901, PLR0912
 
@@ -870,7 +858,10 @@ class TurnExecution:
                 await self.state.control.session.save("paired")
             raise
         response = await self.observe_response(
-            request_index, response, candidate.request.native_tools
+            request_index,
+            response,
+            candidate.request.native_tools,
+            sent_request=candidate.request,
         )
         await self.guard_native_response(request_index, response)
         return response
@@ -1136,7 +1127,9 @@ class TurnExecution:
             self.state.continuation_native_tools = ()
         return _PreparedRequest(sequence, request, priority, prepared_capacity)
 
-    def _carry_media(self, request: ChatRequest) -> ChatRequest:
+    def _carry_media(
+        self, request: ChatRequest, transcript: TurnTranscript | None = None
+    ) -> ChatRequest:
         """Replace old tool media observations in this outgoing request only."""
         frames, limit = self.runner._media_limits(self.runtime, self.tools)
         return carry_request_media(
@@ -1145,6 +1138,7 @@ class TurnExecution:
             max_bytes=limit,
             replaced=self.state.replaced_media,
             withheld=self.state.withheld_media,
+            replay=(transcript or self.state.transcript).replay_media,
         )
 
     def _prepare_capacity(self, request: ChatRequest) -> PreparedModelInput:
@@ -1270,7 +1264,7 @@ class TurnExecution:
                 raise
             return request
         # The summary request reads the same transcript images under the same limits.
-        plan = replace(plan, request=self._carry_media(plan.request))
+        plan = replace(plan, request=self._carry_media(plan.request, plan.transcript))
         original = self.state.transcript
         control = self.state.control
         # A compact call does not consume a Work input. If its public copy
@@ -1416,9 +1410,8 @@ class TurnExecution:
             and not response.tool_calls
             and response.status is ModelResponseStatus.COMPLETED
         )
-        if response is not None and response.continuation is not None:
-            plan.transcript.accept(response.continuation)
         if response is not None:
+            plan.transcript.accept(response.continuation, sent_request=plan.request)
             plan.transcript.append(
                 ChatMessage("assistant", response.content, tool_calls=response.tool_calls),
             )
@@ -1485,6 +1478,8 @@ class TurnExecution:
         request_index: int,
         response: ChatResponse,
         native_definitions: tuple[NativeToolDefinition, ...],
+        *,
+        sent_request: ChatRequest | None = None,
     ) -> ChatResponse:
         """Record the response and original private/provider continuation once."""
         self.state.native_events.extend(response.native_tool_events)
@@ -1504,8 +1499,7 @@ class TurnExecution:
                 response,
                 replace(self.runtime, visible_event_ids=frozenset(self.state.observed_event_ids)),
             )
-        if response.continuation is not None:
-            self.state.transcript.accept(response.continuation)
+        self.state.transcript.accept(response.continuation, sent_request=sent_request)
         self.state.provider_pause_replay = response.incomplete_reason == "pause_turn"
         self.state.response_observation = {
             "sequence": request_index + 1,

@@ -26,6 +26,7 @@ from yuki.domain.messages import (
     ToolFunction,
 )
 from yuki.execution_trace.phases import collect_phase_metrics
+from yuki.llm.request_media import replay_images, replay_slots
 from yuki.persistence.commit_hints import notify_only
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.subagent_schema import media, media_refs
@@ -51,14 +52,56 @@ def _continuation(value: dict[str, Any]) -> ProviderContinuation:
     )
 
 
+def _checkpoint(transcript: TurnTranscript, *, detached: bool) -> dict[str, Any] | None:
+    """Only the private wrapper stores provenance. The payload owns the pixels."""
+    checkpoint = transcript.continuation
+    if checkpoint is None:
+        return None
+    # The on-disk writer already copies nested JSON in the original wire order.
+    encoded = (
+        asdict(checkpoint)
+        if detached
+        else {field.name: getattr(checkpoint, field.name) for field in fields(checkpoint)}
+    )
+    sources = transcript.replay_media
+    if sources.positions:
+        originals = {
+            str(index): [
+                {k: v for k, v in asdict(image).items() if k != "data_url" and v is not None}
+                for image in sources.entry(sources.positions[index]).images
+            ]
+            for index, _ in replay_slots(checkpoint)
+            if index in sources.positions
+        }
+        if originals:
+            encoded["media_sources"] = originals
+    return encoded
+
+
+def _restore_checkpoint(transcript: TurnTranscript, value: dict[str, Any]) -> None:
+    checkpoint = _continuation(value)
+    restored = {}
+    if sources := value.get("media_sources"):
+        for index, text, urls in replay_images(checkpoint):
+            if (original := sources.get(str(index))) is not None:
+                restored[index] = ChatMessage(
+                    "user",
+                    text,
+                    images=tuple(
+                        ChatImage(url, **source) for url, source in zip(urls, original, strict=True)
+                    ),
+                )
+    transcript.accept(checkpoint, restored=restored)
+
+
 def encode_transcript(transcript: TurnTranscript) -> dict[str, Any]:
-    request = transcript.request()
+    request = transcript.request(checkpoint=True)
     items = [ProtocolStore._encoded_record(item) for item in (*request.messages, *request.items)]
     return {
         "chain_id": transcript.chain_id,
         "messages_count": len(request.messages),
         "items": items,
-        "continuation": asdict(request.continuation) if request.continuation else None,
+        "continuation": _checkpoint(transcript, detached=True),
     }
 
 
@@ -81,12 +124,15 @@ def decode_transcript(value: dict[str, Any]) -> TurnTranscript:
             data["response_item"] = _continuation(data["response_item"])
         items.append(ChatMessage(**data))
     count = value["messages_count"]
-    transcript = TurnTranscript(
-        tuple(item for item in items[:count] if isinstance(item, ChatMessage))
-    )
+    # A journal can already include a paid assistant response and a partly
+    # paired batch. Its messages are not a new activation's initial context.
+    transcript = TurnTranscript(())
+    for item in items[:count]:
+        if isinstance(item, ChatMessage):
+            transcript.append(item)
     transcript.chain_id = value["chain_id"]
     if value.get("continuation"):
-        transcript.accept(_continuation(value["continuation"]))
+        _restore_checkpoint(transcript, value["continuation"])
     for item in items[count:]:
         if isinstance(item, ChatMessage):
             transcript.append(item)
@@ -387,7 +433,7 @@ class WorkJournal:
     ) -> None:
         started = time.perf_counter()
         await self.objects.refresh_policy()
-        request = transcript.request()
+        request = transcript.request(checkpoint=True)
         encoded_items: list[dict[str, Any]] = []
         item_digests: list[str | None] = []
         for record in (*request.messages, *request.items):
@@ -400,15 +446,7 @@ class WorkJournal:
             "chain_id": transcript.chain_id,
             "messages_count": len(request.messages),
             "items": encoded_items,
-            # externalize already copies each nested JSON value in wire order.
-            "continuation": (
-                {
-                    field.name: getattr(request.continuation, field.name)
-                    for field in fields(request.continuation)
-                }
-                if request.continuation
-                else None
-            ),
+            "continuation": _checkpoint(transcript, detached=False),
         }
         blobs: dict[str, bytes] = {}
         # Opaque Responses items retain insertion order all the way to the next
