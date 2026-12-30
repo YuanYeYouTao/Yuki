@@ -347,6 +347,10 @@ chat_agent = ["backup"]
 - 令牌存在模型文件同目录的 `model_oauth_accounts.json`（仅本人可读，原子替换），不进 TOML、数据库、
   bundle revision 或 Profile revision：续期不会拆开正在运行的请求链。并发请求和其他 Yuki 进程共用
   一次续期；请求被取消时，已换到的新令牌仍会保存。续期进入终态才标记为需要重新登录，网络故障不清除凭据。
+- 应用启动后，模型尝试进入派发前的取授权步骤时，账户服务按签发的到期时间和原续期提前量为当前授权
+  安排一次后台续期。到时在原互斥区重新核对授权。登录、查目录、传文件、独立命令和后台续期本身
+  不安排下一次。没有后续模型使用就不会连续续期。关停撤销待触发的安排，已发起的轮换仍须收妥。
+  后台不发模型请求，不增加模型重试。下次派发仍读取当前账户，必要时沿用按需续期。
 - [适配器](../../src/yuki/llm/chatgpt_plan.py)只在订阅路线上改请求：`stream=true`，不发 `max_output_tokens`，
   函数工具放进名为 `yuki` 的 namespace，`system` 项改为 `developer`，不用 `instructions`；
   同一轮的消息顺序见[下文](#订阅路线的缓存顺序)。事件流整体收完，只遍历一次并检查终帧之后的错误。
@@ -491,7 +495,10 @@ Profile 的输入、缓存输入和输出分别乘以 `credit_rates`，从本周
 Profile 的 `timeout_seconds` 限制单次物理请求等待回复、写请求体和等连接池名额；可选的
 `connect_timeout_seconds` 只限制建立连接：TCP 连接、TLS 握手，以及经 HTTP 代理时 CONNECT
 成功后隧道内的 TLS 握手。未设置时取 10 秒（`DEFAULT_CONNECT_TIMEOUT_SECONDS`），任何取值
-都不超过 `timeout_seconds`。四种协议共用同一传输层，连接池按端点共享，超时随每个请求携带。
+都不超过 `timeout_seconds`。四种协议共用同一传输层，超时随每个请求携带。
+[模型池](../../src/yuki/model_runtime/pool.py)按供应商、服务地址与 `api_key_env` 共享连接，订阅授权仍逐请求取得。
+每池至多 20 条连接，其中至多 10 条空闲。客户端不按空闲时长主动淘汰，仍由传输层检查
+对端关闭，池退出时统一关闭。不发保活请求。独立搜索 Bridge 仍有自己的客户端生命周期。
 连接阶段失败（连接失败、连接超时、代理以非 2xx 拒绝 CONNECT 的 `ProxyError`）时请求还没到达
 上游，按传输重试规则重发（`max_retries`，退避上限 2 秒，第 2 次起计入 Work 辅助请求预算），最坏约等 `connect_timeout_seconds ×
 (max_retries + 1)` 加退避。该字段不进入 Profile revision，调整它不会让持久 Work 换链。

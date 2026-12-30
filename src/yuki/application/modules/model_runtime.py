@@ -48,6 +48,7 @@ class ModelRuntimeModule:
         settings = self._settings
         profiles = self._profiles
         accounts = OAuthAccounts(oauth_accounts_path(settings.model_profiles_file))
+        self._lifecycle.register("oauth_accounts", start=accounts.start, close=accounts.close)
         clients = ModelClientPool(
             accounts=accounts,
             secret_overrides={

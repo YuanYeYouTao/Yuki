@@ -190,7 +190,9 @@ class ModelClientPool:
             if connection_pool is None:
                 connection_pool = httpx.AsyncClient(
                     base_url=profile.base_url.rstrip("/"),
-                    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                    limits=httpx.Limits(
+                        max_connections=20, max_keepalive_connections=10, keepalive_expiry=None
+                    ),
                     event_hooks={"response": [observe_model_headers]},
                 )
                 self._connection_pools[connection_key] = connection_pool

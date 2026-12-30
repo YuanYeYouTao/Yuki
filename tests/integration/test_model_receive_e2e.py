@@ -12,6 +12,8 @@ Failures to exercise before changing transport instrumentation:
 * Proxy CONNECT is taken for the POST. HTTPX starts reading before a complete
   upload and that is mislabeled as acceptance. A caller's trace gets overwritten.
 * A fully received, invalid SSE and a broken HTTP transport are indistinguishable.
+* A reused socket, failed dial and rejected tunnel look identical. A new dial
+  overwrites the preceding sample, or the refresh is timed as model traffic.
 """
 
 import asyncio
@@ -45,6 +47,7 @@ from yuki.model_runtime.models import ModelCapability
 from yuki.services.commands.ops_trace import data
 
 _POST_STAGES = ("write_start", "read_start", "headers", "first_body", "body_complete")
+_CONNECT_STAGES = ("tcp_start", "tcp_connected")
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +78,7 @@ async def _phases(database, case):
         attempts = row["http_seconds"]
         assert len(attempts) == row["physical_attempt_count"]
         for attempt in attempts:
-            observed = [attempt[k] for k in _POST_STAGES if k in attempt]
+            observed = [attempt[k] for k in (*_CONNECT_STAGES, *_POST_STAGES) if k in attempt]
             boundaries = [0, *observed, row["nested_seconds"]["transport"]]
             assert boundaries == sorted(boundaries)
     return records
@@ -118,7 +121,8 @@ async def test_failed_connect_before_headers(database):
         assert error is None and response.content == "backup"
     (row,) = await _phases(database, "connect")
     failed, success = row["http_seconds"]
-    assert not failed and "first_body" in success
+    assert set(failed) == {"tcp_start"}
+    assert set(success) == {*_CONNECT_STAGES, *_POST_STAGES}
 
 
 async def test_refused_tunnel_does_not_start_model_write(database, monkeypatch):
@@ -133,7 +137,8 @@ async def test_refused_tunnel_does_not_start_model_write(database, monkeypatch):
         await executor.close()
     assert error is not None and response is None and proxy.connects == ["403"]
     (row,) = await _phases(database, "proxy")
-    assert row["http_seconds"] == [{}]
+    (tunnel,) = row["http_seconds"]
+    assert set(tunnel) == set(_CONNECT_STAGES)
 
 
 async def test_existing_transport_trace_is_preserved(database, monkeypatch):
@@ -171,7 +176,7 @@ async def test_cut_response_leaves_body_unfinished(database):
     assert error is not None and response is None and upstream.requests == 1
     (row,) = await _phases(database, "cut")
     (attempt,) = row["http_seconds"]
-    assert set(attempt) == set(_POST_STAGES) - {"body_complete"}
+    assert set(attempt) == {*_CONNECT_STAGES, *_POST_STAGES} - {"body_complete"}
 
 
 async def test_plan_refresh_and_same_request_retry(database, monkeypatch, tmp_path):
@@ -188,9 +193,12 @@ async def test_plan_refresh_and_same_request_retry(database, monkeypatch, tmp_pa
         assert len(server.bodies) == 2 and server.bodies[0] == server.bodies[1]
         assert server.issued == 3
     (row,) = await _phases(database, "refresh")
-    assert row["nested_seconds"]["authorization"] >= 2 * server.token_delay
+    timing = row["nested_seconds"]
+    assert timing["authorization"] >= timing["authorization_refresh"] >= 2 * server.token_delay
     assert len(row["http_seconds"]) == 2
-    assert all(set(item) == set(_POST_STAGES) for item in row["http_seconds"])
+    original, resend = row["http_seconds"]
+    assert set(original) == {*_CONNECT_STAGES, *_POST_STAGES}
+    assert set(resend) == set(_POST_STAGES)
 
 
 async def test_concurrent_api_calls(database, monkeypatch, tmp_path):
@@ -205,10 +213,11 @@ async def test_concurrent_api_calls(database, monkeypatch, tmp_path):
         ]
     records = await _phases(database, "api")
     assert len(records) == 2
+    assert any("tcp_connected" in row["http_seconds"][0] for row in records)
     for row in records:
         assert "authorization" not in row["nested_seconds"]
         (sample,) = row["http_seconds"]
-        assert set(sample) == set(_POST_STAGES)
+        assert set(sample) in (set(_POST_STAGES), {*_CONNECT_STAGES, *_POST_STAGES})
 
 
 @pytest.mark.parametrize("case", ["empty", "truncated", "cancel"])

@@ -133,9 +133,9 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
     def _request_headers(self) -> dict[str, str]:
         return {**super()._request_headers(), **_SESSION}
 
-    async def _authorize(self, request: httpx.Request) -> None:
+    async def _authorize(self, request: httpx.Request, *, model_request: bool = False) -> None:
         with model_detail("authorization"):
-            token = await self._accounts.access_token(self._account)
+            token = await self._accounts.access_token(self._account, model_request=model_request)
         request.headers["Authorization"] = _BEARER + token
 
     async def _post(
