@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from yuki.domain.messages import ChatMessage, ChatRequest
+from yuki.execution_trace.phases import model_detail
 from yuki.llm.base import (
     LLMAuthenticationError,
     LLMError,
@@ -133,7 +134,8 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
         return {**super()._request_headers(), **_SESSION}
 
     async def _authorize(self, request: httpx.Request) -> None:
-        token = await self._accounts.access_token(self._account)
+        with model_detail("authorization"):
+            token = await self._accounts.access_token(self._account)
         request.headers["Authorization"] = _BEARER + token
 
     async def _post(
@@ -149,7 +151,8 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
         # OpenAI may revoke a token before it expires. One refresh settles whether the
         # account is still signed in; a second refusal is final.
         refused = prepared.request.headers["Authorization"].removeprefix(_BEARER)
-        await self._accounts.access_token(self._account, rejected=refused)
+        with model_detail("authorization"):
+            await self._accounts.access_token(self._account, rejected=refused)
         work = current_work_control.get()
         if work is not None:
             await work.reserve_request(auxiliary=True)

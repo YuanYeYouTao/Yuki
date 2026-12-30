@@ -7,8 +7,9 @@ import hashlib
 import json
 import time
 from abc import abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from tenacity import (
@@ -101,6 +102,32 @@ def _tools_digest(tools: Any) -> str | None:
         return None
     encoded = json.dumps(tools, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+class _ObservedBody(httpx.AsyncByteStream):
+    """Observe the first raw bytes without reading ahead or changing stream ownership."""
+
+    def __init__(self, stream: httpx.AsyncByteStream, start: float, sample: dict[str, float]):
+        self.stream = stream
+        self.start = start
+        self.sample = sample
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self.stream:
+            if chunk and "first_body" not in self.sample:
+                self.sample["first_body"] = time.perf_counter() - self.start
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self.stream.aclose()
+
+
+async def observe_model_headers(response: httpx.Response) -> None:
+    timing = response.request.extensions.pop("yuki_timing", None)
+    if timing is not None:
+        start, sample = timing
+        sample["headers"] = time.perf_counter() - start
+        response.stream = _ObservedBody(cast(httpx.AsyncByteStream, response.stream), start, sample)
 
 
 class JSONHTTPProvider(LLMProvider):
@@ -293,6 +320,11 @@ class JSONHTTPProvider(LLMProvider):
             completion_tokens: int | None = None
             try:
                 with model_detail("transport"):
+                    # Only model attempts, never file transfers sharing the same client.
+                    if phases is not None:
+                        sample: dict[str, float] = {}
+                        phases.http_seconds.append(sample)
+                        prepared.request.extensions["yuki_timing"] = time.perf_counter(), sample
                     response = await self._client.send(prepared.request)
                 try:
                     body, rejection = self._decode(response)

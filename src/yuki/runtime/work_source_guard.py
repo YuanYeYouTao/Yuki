@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Row, and_, func, or_, select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.observations import validate_observations
@@ -32,23 +32,32 @@ if TYPE_CHECKING:
 
 
 def _source_value(value: object) -> object:
-    if hasattr(value, "_mapping"):
-        return ["row", [[str(key), _source_value(item)] for key, item in value._mapping.items()]]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return (type(value).__name__, value)
+    if isinstance(value, Row):
+        return value
     if isinstance(value, (list, tuple)):
         return [type(value).__name__, [_source_value(item) for item in value]]
     if isinstance(value, (datetime, date)):
         return [type(value).__name__, value.isoformat()]
     if isinstance(value, bytes):
         return ["bytes", value.hex()]
-    if value is None or isinstance(value, (str, bool, int, float)):
-        return [type(value).__name__, value]
     raise TypeError(f"unsupported_source_value:{type(value).__name__}")
+
+
+def _source_row(row: Row[Any]) -> object:
+    # Preserve the journal's ordered, typed fields but expand only the row being encoded.
+    return ("row", [(str(key), _source_value(item)) for key, item in row._mapping.items()])
 
 
 def _source_digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
-            _source_value(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            _source_value(value),
+            default=_source_row,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
         ).encode("utf-8")
     ).hexdigest()
 

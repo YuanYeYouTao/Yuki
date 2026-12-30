@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import random
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
@@ -817,15 +818,18 @@ class SocialService:
     ) -> ResolvedSend:
         async with self.database.read_session() as session:
             source = await session.get(CanonicalConversationModel, context.conversation_id)
-            event = (
-                await session.get(ChatEventModel, context.trigger_event_id)
-                if context.trigger_event_id
-                else None
-            )
-            if context.trigger_event_id and (
-                event is None or event.canonical_conversation_id != context.conversation_id
-            ):
-                raise SocialError("invalid_reply_context")
+            event = None
+            if context.trigger_event_id:
+                event = (
+                    await session.execute(
+                        select(
+                            ChatEventModel.canonical_conversation_id,
+                            ChatEventModel.ingress_presence_id,
+                        ).where(ChatEventModel.id == context.trigger_event_id)
+                    )
+                ).first()
+                if event is None or event.canonical_conversation_id != context.conversation_id:
+                    raise SocialError("invalid_reply_context")
             same_entry = source is not None and (
                 source.space_id == str(target.id)
                 if target.kind == "space"
@@ -2013,6 +2017,7 @@ class SocialService:
         confirmed = False
         reference = None
         transport_receipt = None
+        transport_seconds = None
         try:
             self.router.validate_prepared_connection(route)
             dispatched = True
@@ -2022,9 +2027,11 @@ class SocialService:
             )
             with model_detail("social_transport"):
                 if action == "send":
+                    started = time.perf_counter()
                     transport_receipt = await operations.send(
                         route.connection.bot, destination, params["message"]
                     )
+                    transport_seconds = time.perf_counter() - started
                     reference = transport_receipt.reference
                     if transport_receipt.file_id is not None and ledger_segments is not None:
                         # The outbound fact a later quote of this file carries.
@@ -2152,7 +2159,9 @@ class SocialService:
             if appended is not None:
                 from yuki.execution_trace.recorder import record_confirmed_delivery
 
-                await record_confirmed_delivery(operation_id, appended.event.id)
+                await record_confirmed_delivery(
+                    operation_id, appended.event.id, transport_seconds=transport_seconds
+                )
         return settlement.result()
 
     async def replay_send(
@@ -2289,10 +2298,13 @@ class SocialService:
             "parts" in receipt.prepared or "message" in receipt.prepared
         ):
             result["text_planned"] = bool(_prepared_parts(receipt.prepared)[0]["text"])
-        if receipt.status is not OperationStatus.SUCCEEDED or receipt.action not in {
-            "send_message",
-            "send_file_caption",
-        }:
+        # Keep each physical receipt intact. The parent projects confirmed content
+        # once, from all original anchors in one snapshot.
+        if (
+            context.sequence_part_index is not None
+            or receipt.status is not OperationStatus.SUCCEEDED
+            or receipt.action not in {"send_message", "send_file_caption"}
+        ):
             return result
         if receipt.prepared is not None and (
             "parts" in receipt.prepared or "message" in receipt.prepared

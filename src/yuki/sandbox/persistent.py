@@ -163,6 +163,8 @@ class PersistentManager:
         self.programs: dict[str, Any] = {}
         self.limits_error = ""
         self.queue: asyncio.Queue[str] = asyncio.Queue()
+        self._worker_changed = asyncio.Event()
+        self._closed_sessions: dict[str, str] = {}
         # Only names are part of the queued job. Values live until dispatch or cancellation.
         self._secret_envs: dict[str, dict[str, str]] = {}
         self._waiters: dict[str, set[asyncio.Event]] = {}
@@ -496,6 +498,12 @@ class PersistentManager:
         if self.setting("project", self.project) != self.project:
             raise RuntimeError("environment_name_in_use")
         self.set_setting("project", self.project)
+        # Build once on the owned volume, before recovery or accepting socket requests.
+        # The index groups by state. Recovery and sweeps keep the original insertion order.
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS jobs_active_state ON jobs(state) "
+            "WHERE state IN ('queued','running')"
+        )
 
     def mount(
         self, volume: str, destination: str, *, subpath: str = "", readonly: bool = False
@@ -943,9 +951,10 @@ class PersistentManager:
         # Legacy queued jobs cannot safely be replayed into a different environment.
         for row in self.db.execute(
             "SELECT id FROM jobs WHERE state IN ('queued','running') "
-            "AND id NOT IN (SELECT id FROM environment_jobs)"
+            "AND id NOT IN (SELECT id FROM environment_jobs) ORDER BY jobs.rowid"
         ).fetchall():
             self.finish(row[0], "failed", {"error": "environment_migrated", "interrupted": True})
+        queued = []
         for row in self.active():
             if row["kind"] not in EXECUTION_TOOLS | {"service"}:
                 # Retired jobs never gain another dispatch from an upgrade.
@@ -962,10 +971,18 @@ class PersistentManager:
                 else:
                     await self.reconcile(row)
             elif not row["dispatched"]:
-                self.queue.put_nowait(row["id"])
+                queued.append(row["id"])
             else:
                 await self.reconcile(row)
         await self.follow_desktop_mode()
+        # An in-process restore already has a FIFO. Append the recovered jobs before
+        # retiring its old entries so join() never observes a transient empty queue.
+        previous = self.queue.qsize()
+        for identity in queued:
+            self._enqueue(identity)
+        for _ in range(previous):
+            self.queue.get_nowait()
+            self.queue.task_done()
         self.ready = True
         await self.snapshots.after_recover(created=created)
 
@@ -973,7 +990,8 @@ class PersistentManager:
         return self.db.execute(
             "SELECT jobs.*,environment_jobs.kind,session_id,container_id,dispatched "
             "FROM jobs JOIN environment_jobs USING(id) "
-            "WHERE jobs.state IN ('queued','running') AND kind NOT IN ('acp_prompt','acp_control')"
+            "WHERE jobs.state IN ('queued','running') AND kind NOT IN ('acp_prompt','acp_control') "
+            "ORDER BY jobs.rowid"
         ).fetchall()
 
     async def attach(
@@ -1006,27 +1024,35 @@ class PersistentManager:
             finally:
                 if self.connections.get(identity) is connection:
                     self.connections.pop(identity, None)
+                    self._closed_sessions[identity] = session
+                    self._worker_changed.set()
                 await connection.close()
 
         self.pumps[identity] = asyncio.create_task(drain(), name=f"execd-{identity}")
 
+    async def _collect_exit(self, identity: str, session: str | None) -> bool:
+        record = self.status_record(identity)
+        if record.get("status") not in TERMINAL:
+            return False
+        result = {
+            key: record[key] for key in ("exit_code", "error", "finished_at") if key in record
+        }
+        result.update(self.output(identity))
+        if not self.finish(identity, record["status"], result):
+            return True
+        connection = self.connections.pop(identity, None)
+        if connection:
+            await connection.close()
+        if session and self.execd:
+            try:
+                await self.execd.request("DELETE", f"/pty/{session}")
+            except (OSError, ValueError):
+                pass
+        return True
+
     async def reconcile(self, row: Any) -> None:
         identity = row["id"]
-        record = self.status_record(identity)
-        if record.get("status") in TERMINAL:
-            result = {
-                key: record[key] for key in ("exit_code", "error", "finished_at") if key in record
-            }
-            result.update(self.output(identity))
-            self.finish(identity, record["status"], result)
-            connection = self.connections.pop(identity, None)
-            if connection:
-                await connection.close()
-            if row["session_id"] and self.execd:
-                try:
-                    await self.execd.request("DELETE", f"/pty/{row['session_id']}")
-                except (OSError, ValueError):
-                    pass
+        if await self._collect_exit(identity, row["session_id"]):
             return
         if row["container_id"] != self.container_id:
             self.finish(identity, "failed", {"error": "environment_recreated", "interrupted": True})
@@ -1179,7 +1205,7 @@ class PersistentManager:
                 )
         if secret_env:
             self._secret_envs[identity] = secret_env
-        self.queue.put_nowait(identity)
+        self._enqueue(identity)
         if method == "service" or not wait_for_result:
             return self.get(identity)
         return await self.wait_result(identity)
@@ -1663,7 +1689,7 @@ class PersistentManager:
                 for row in self.db.execute(
                     "SELECT jobs.id AS run_id,jobs.state AS status,kind,created FROM jobs "
                     "JOIN environment_jobs USING(id) WHERE jobs.state IN ('queued','running') "
-                    "AND kind='terminal_exec' ORDER BY created"
+                    "AND kind='terminal_exec' ORDER BY created,jobs.rowid"
                 )
             ],
             "runs": [
@@ -1881,84 +1907,135 @@ class PersistentManager:
                 "retryable": False,
             }
 
-    async def worker(self) -> None:  # noqa: C901, PLR0912
+    def _enqueue(self, identity: str) -> None:
+        self.queue.put_nowait(identity)
+        self._worker_changed.set()
+
+    def _can_dispatch(self) -> bool:
+        return self.ready and not self.queue.empty()
+
+    async def _dispatch_one(self) -> None:
+        identity = self.queue.get_nowait()
+        try:
+            await self.launch(identity)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning(
+                "environment_launch_uncertain run_id=%s category=%s", identity, type(exc).__name__
+            )
+            # A dispatched job may have started; only reconciliation decides its outcome.
+            row = self.db.execute(
+                "SELECT dispatched FROM environment_jobs WHERE id=?", (identity,)
+            ).fetchone()
+            if row and not row[0]:
+                self.finish(identity, "failed", {"error": type(exc).__name__})
+        finally:
+            self.queue.task_done()
+
+    async def _collect_closed_sessions(self) -> None:
+        # An EOF is only a hint. Check the original session and the Supervisor's durable
+        # receipt. A disconnect without an exit stays on the regular reconnect cadence.
+        closed, self._closed_sessions = self._closed_sessions, {}
+        for identity, session in closed.items():
+            if identity in self.connections:
+                continue
+            row = self.db.execute(
+                "SELECT id,session_id FROM environment_jobs WHERE id=? AND session_id=?",
+                (identity, session),
+            ).fetchone()
+            if row:
+                await self._observe_job(row, disconnected=True)
+
+    async def _observe_job(self, row: Any, *, disconnected: bool = False) -> None:
+        try:
+            if disconnected:
+                await self._collect_exit(row["id"], row["session_id"])
+            else:
+                await self.reconcile(row)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning(
+                "environment_reconcile_pending run_id=%s category=%s", row["id"], type(exc).__name__
+            )
+
+    async def worker(self) -> None:
+        loop = asyncio.get_running_loop()
+        next_sweep = loop.time()
         while True:
+            due = loop.time() >= next_sweep
+            if due or self._can_dispatch():
+                try:
+                    # Snapshots and restores stay serialized with dispatch.
+                    await self.snapshots.step()
+                    await self.desktop.idle_sleep()
+                except Exception as exc:  # noqa: BLE001
+                    LOGGER.warning("environment_lifecycle_pending category=%s", type(exc).__name__)
+                if self._can_dispatch():
+                    await self._dispatch_one()
+            # Drain exits between launches, even when more commands are queued.
+            if self._closed_sessions:
+                await self._collect_closed_sessions()
+            if due:
+                await self._sweep()
+                next_sweep = loop.time() + 0.5
+            if not self._can_dispatch() and not self._closed_sessions:
+                self._worker_changed.clear()
+                try:
+                    async with asyncio.timeout_at(next_sweep):
+                        await self._worker_changed.wait()
+                except TimeoutError:
+                    pass
+
+    async def _sweep(self) -> None:
+        for row in self.active():
+            if row["dispatched"]:
+                await self._observe_job(row)
+        for key, task in tuple(self.pumps.items()):
+            if task.done():
+                self.pumps.pop(key, None)
+        try:
+            self.computer.collect_requests()
+            # control_watch subscribers learn display changes from this observation.
+            self.desktop.observe_display()
+        except (OSError, ValueError, WorkspaceError):
+            LOGGER.warning("computer_wait_reconcile_pending")
+        try:
+            self.legacy_acp.refresh()
+        except (OSError, ValueError):
+            LOGGER.warning("acp_receipt_reconcile_pending")
+        await self._maintain_environment()
+
+    async def _maintain_environment(self) -> None:
+        if time.time() - self.last_layer_check > 15:
             try:
-                # Snapshots and restores run here, so no terminal run is dispatched meanwhile.
-                await self.snapshots.step()
-                await self.desktop.idle_sleep()
+                await self.check_environment()
             except Exception as exc:  # noqa: BLE001
-                LOGGER.warning("environment_lifecycle_pending category=%s", type(exc).__name__)
-            try:
-                identity = self.queue.get_nowait()
-            except asyncio.QueueEmpty:
-                identity = None
-            if identity:
-                try:
-                    await self.launch(identity)
-                except Exception as exc:  # noqa: BLE001
+                self.last_layer_check = time.time()
+                LOGGER.warning("environment_recovery_pending error=%s", exc)
+        if self.ready:
+            if not self.testing:
+                await self.autostart()
+            await self.restore_services()
+            if not self.testing and self.programs_task is None and self.programs_due():
+                # In the background: the Manager stays ready, terminals keep running.
+                self.programs_task = asyncio.create_task(self.install_programs())
+            if self.programs_task is not None and self.programs_task.done():
+                if not self.programs_task.cancelled() and self.programs_task.exception():
                     LOGGER.warning(
-                        "environment_launch_uncertain run_id=%s category=%s",
-                        identity,
-                        type(exc).__name__,
+                        "environment_programs_failed error=%s", self.programs_task.exception()
                     )
-                    # A dispatched job may have started; only reconciliation decides its outcome.
-                    row = self.db.execute(
-                        "SELECT dispatched FROM environment_jobs WHERE id=?", (identity,)
-                    ).fetchone()
-                    if row and not row[0]:
-                        self.finish(identity, "failed", {"error": type(exc).__name__})
-                finally:
-                    self.queue.task_done()
-            for row in self.active():
-                if row["dispatched"]:
-                    try:
-                        await self.reconcile(row)
-                    except Exception as exc:  # noqa: BLE001
-                        LOGGER.warning(
-                            "environment_reconcile_pending run_id=%s category=%s",
-                            row["id"],
-                            type(exc).__name__,
-                        )
-            for key, task in tuple(self.pumps.items()):
-                if task.done():
-                    self.pumps.pop(key, None)
-            try:
-                self.computer.collect_requests()
-                # control_watch subscribers learn display changes from this observation.
-                self.desktop.observe_display()
-            except (OSError, ValueError, WorkspaceError):
-                LOGGER.warning("computer_wait_reconcile_pending")
-            try:
-                self.legacy_acp.refresh()
-            except (OSError, ValueError):
-                LOGGER.warning("acp_receipt_reconcile_pending")
-            if time.time() - self.last_layer_check > 15:
-                try:
-                    await self.check_environment()
-                except Exception as exc:  # noqa: BLE001
-                    self.last_layer_check = time.time()
-                    LOGGER.warning("environment_recovery_pending error=%s", exc)
-            if self.ready:
-                if not self.testing:
-                    await self.autostart()
-                await self.restore_services()
-                if not self.testing and self.programs_task is None and self.programs_due():
-                    # In the background: the Manager stays ready, terminals keep running.
-                    self.programs_task = asyncio.create_task(self.install_programs())
-                if self.programs_task is not None and self.programs_task.done():
-                    if not self.programs_task.cancelled() and self.programs_task.exception():
-                        LOGGER.warning(
-                            "environment_programs_failed error=%s", self.programs_task.exception()
-                        )
-                    self.programs_task = None
-            if time.time() - self.last_prune > 60:
-                self.prune_logs()
-                self.last_prune = time.time()
-            await asyncio.sleep(0.5)
+                self.programs_task = None
+        if time.time() - self.last_prune > 60:
+            self.prune_logs()
+            self.last_prune = time.time()
 
     async def check_environment(self) -> None:
         """The worker's look at the container: a new generation or a stop is recovered."""
+        if not self.ready:
+            # A restore deliberately removes the old container. Its owner retries the
+            # original restore, keeping undispatched commands for the new environment.
+            self.last_layer_check = time.time()
+            if self.snapshots.pending_restore() is None:
+                await self.recover()
+            return
         current = await self.inspect_container()
         self.last_layer_check = time.time()
         if current and current["State"].get("Paused"):
@@ -2054,6 +2131,7 @@ class PersistentManager:
             for task in self.pumps.values():
                 task.cancel()
             await asyncio.gather(*self.pumps.values(), return_exceptions=True)
+            self._closed_sessions.clear()
         except asyncio.CancelledError:
             cancelled = True
         finally:

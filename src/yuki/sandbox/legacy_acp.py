@@ -217,7 +217,7 @@ class LegacyACPResources:
         rows = self.manager.db.execute(
             "SELECT jobs.*,environment_jobs.kind,environment_jobs.dispatched FROM jobs "
             "JOIN environment_jobs USING(id) WHERE kind IN ('acp_prompt','acp_control') "
-            "AND state IN ('queued','running')"
+            "AND state IN ('queued','running') ORDER BY jobs.rowid"
         ).fetchall()
         for row in rows:
             args = json.loads(row["payload"])

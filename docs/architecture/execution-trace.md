@@ -33,6 +33,8 @@
   Agent 结束不等于消息送达，工具返回文本不等于外部效果已确认。
 - Social 成功投递及事件入账提交之后，可添加 `social_delivery` 诊断；
   `delivered_event_id` 由原成功回执与出站账本校验，保留原 source_event_id。
+  `transport_seconds` 记录该段原始 `operations.send` 调用的单调计时，包含适配器处理和等待回执，
+  已计入整轮 `social_transport_seconds`。段间等待和本地结算另计，缺失时不推算。
   跨会话投递分别保留原轮次和目标事件。关联写入失败不降级成功，不补发，旧记录不回填。
 
 ## 内容、生命周期与失败
@@ -137,6 +139,14 @@ trace_snapshot、transport、响应准备和 retry budget/backoff 是嵌套明�
 HTTP transport 含 httpx 自身连接池/调度，不等于精确网络服务时间。physical_attempt_count
 只计实际 HTTP post。配置/容量拒绝可为零，native 工具不确定运输按原单次请求合同处理。
 旧记录没有 phase_version/分段时标 unknown，不反推历史分段。
+
+订阅路线的 `nested_seconds.authorization` 累计读取当前凭据、等待和续期所花的时间。共享模型连接池的
+`http_seconds` 按物理派发顺序记录每次 POST 从调用 HTTP 客户端到收到响应头（`headers`）、
+首块非空原始正文（`first_body`）的秒数。两个时刻共用起点，均在 `transport` 内。连接失败、
+空正文或未安装接收计时的客户端只保留观察到的字段，空对象表示未观察到响应阶段。
+文件上传、清理不构成模型派发。首块可能只是流式事件注释，不能当作首个生成词或完整工具调用。
+私聊时间线的模型和送达步骤详情按已有权限返回这些计时。送达仍是单个确认时刻，累计耗时不变。
+
 用途配了[备用链](model-providers.md#显式备用链)时，`model_phases` 另含 `route_hops`：按顺序列出
 本次 execute 经过的每一跳 `profile_id`、`outcome`（`success`/`failed_not_accepted`/`failed`/
 `skipped_capability`/`skipped_capacity`），失败跳另有 `category`（如 `ConnectError`、`HTTP503`）

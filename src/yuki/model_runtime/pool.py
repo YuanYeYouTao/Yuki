@@ -13,6 +13,7 @@ from yuki.llm.chatgpt_plan import ChatGPTPlanProvider
 from yuki.llm.deepseek_responses import DeepSeekResponsesProvider
 from yuki.llm.fake import FakeLLMProvider
 from yuki.llm.gemini import GeminiProvider
+from yuki.llm.json_http import observe_model_headers
 from yuki.llm.openai_compatible import OpenAICompatibleProvider
 from yuki.llm.openai_responses import (
     OpenAICompatibleResponsesProvider,
@@ -190,6 +191,7 @@ class ModelClientPool:
                 connection_pool = httpx.AsyncClient(
                     base_url=profile.base_url.rstrip("/"),
                     limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                    event_hooks={"response": [observe_model_headers]},
                 )
                 self._connection_pools[connection_key] = connection_pool
             provider = create_model_provider(

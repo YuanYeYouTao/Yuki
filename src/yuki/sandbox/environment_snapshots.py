@@ -249,16 +249,19 @@ class EnvironmentSnapshots:
             "SELECT * FROM environment_snapshots WHERE state='ready' ORDER BY point_at DESC"
         ).fetchall()
 
+    def pending_restore(self) -> Any:
+        return self.manager.db.execute(
+            "SELECT * FROM environment_restores WHERE state='accepted'"
+        ).fetchone()
+
     def busy(self) -> dict[str, Any] | None:
         db = self.manager.db
         if row := db.execute(
             "SELECT request_id FROM environment_snapshots WHERE state='creating'"
         ).fetchone():
             return {"error": "snapshot_in_progress", "request_id": row[0]}
-        if row := db.execute(
-            "SELECT request_id FROM environment_restores WHERE state='accepted'"
-        ).fetchone():
-            return {"error": "restore_in_progress", "request_id": row[0]}
+        if row := self.pending_restore():
+            return {"error": "restore_in_progress", "request_id": row["request_id"]}
         return None
 
     def status(self) -> dict[str, Any]:
@@ -383,9 +386,7 @@ class EnvironmentSnapshots:
         if lock.locked():
             return
         db = self.manager.db
-        if restore := db.execute(
-            "SELECT * FROM environment_restores WHERE state='accepted'"
-        ).fetchone():
+        if restore := self.pending_restore():
             if time.monotonic() < self._restore_retry:
                 return
             async with lock:
@@ -658,9 +659,7 @@ class EnvironmentSnapshots:
         ).fetchall():
             # A rotation or failure the ended Manager had not finished removing.
             await asyncio.to_thread(_remove, self.root, row["id"])
-        restore = self.manager.db.execute(
-            "SELECT * FROM environment_restores WHERE state='accepted'"
-        ).fetchone()
+        restore = self.pending_restore()
         if restore is None or restore["home_restored"]:
             return current
         snapshot = self._snapshot(id=restore["snapshot_id"])

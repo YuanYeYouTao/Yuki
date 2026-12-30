@@ -122,6 +122,7 @@ class ModelPhases:
     nested: dict[str, float] = field(default_factory=dict)
     attempts: int = 0
     metadata: dict[str, object] = field(default_factory=dict)
+    http_seconds: list[dict[str, float]] = field(default_factory=list)
 
     def switch(self, name: str) -> None:
         now = time.perf_counter()
@@ -137,6 +138,7 @@ class ModelPhases:
             "logical_call_seconds": self.changed - self.started,
             "exclusive_seconds": dict(self.exclusive),
             "nested_seconds": dict(self.nested),
+            **({"http_seconds": self.http_seconds} if self.http_seconds else {}),
             "physical_attempt_count": self.attempts,
         }
 
