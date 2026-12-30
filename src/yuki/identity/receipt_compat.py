@@ -195,6 +195,10 @@ async def require_reply_source(
     """Validate an already-resolved internal reply without a platform lookup."""
     if reply_to_event_id is None:
         return
-    source = await session.get(ChatEventModel, reply_to_event_id)
-    if source is None or source.canonical_conversation_id != conversation_id:
+    source = await session.scalar(
+        select(ChatEventModel.canonical_conversation_id).where(
+            ChatEventModel.id == reply_to_event_id
+        )
+    )
+    if source is None or source != conversation_id:
         raise CanonicalIdentityError("receipt_conflict")

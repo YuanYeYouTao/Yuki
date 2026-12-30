@@ -249,16 +249,19 @@ class EnvironmentSnapshots:
             "SELECT * FROM environment_snapshots WHERE state='ready' ORDER BY point_at DESC"
         ).fetchall()
 
+    def pending_restore(self) -> Any:
+        return self.manager.db.execute(
+            "SELECT * FROM environment_restores WHERE state='accepted'"
+        ).fetchone()
+
     def busy(self) -> dict[str, Any] | None:
         db = self.manager.db
         if row := db.execute(
             "SELECT request_id FROM environment_snapshots WHERE state='creating'"
         ).fetchone():
             return {"error": "snapshot_in_progress", "request_id": row[0]}
-        if row := db.execute(
-            "SELECT request_id FROM environment_restores WHERE state='accepted'"
-        ).fetchone():
-            return {"error": "restore_in_progress", "request_id": row[0]}
+        if row := self.pending_restore():
+            return {"error": "restore_in_progress", "request_id": row["request_id"]}
         return None
 
     def status(self) -> dict[str, Any]:
@@ -383,9 +386,7 @@ class EnvironmentSnapshots:
         if lock.locked():
             return
         db = self.manager.db
-        if restore := db.execute(
-            "SELECT * FROM environment_restores WHERE state='accepted'"
-        ).fetchone():
+        if restore := self.pending_restore():
             if time.monotonic() < self._restore_retry:
                 return
             async with lock:
@@ -393,19 +394,19 @@ class EnvironmentSnapshots:
                 try:
                     await self.manager.recover()
                 except Exception as exc:  # noqa: BLE001
-                    # It converges on the same snapshot; the next try follows the
-                    # worker's own recovery cadence.
-                    self._restore_retry = time.monotonic() + 15
                     LOGGER.warning(
-                        "environment_restore_pending request_id=%s error=%s", restore[0], exc
+                        "environment_recovery_error request_id=%s error=%s", restore[0], exc
                     )
                     with db:
-                        db.execute(
+                        pending = db.execute(
                             "UPDATE environment_restores SET error=? WHERE request_id=? "
                             "AND state='accepted'",
                             (str(exc)[-2048:] or type(exc).__name__, restore[0]),
-                        )
-                    self._changed(restore[0])
+                        ).rowcount
+                    # Image cleanup may fail after this restore finished and another began.
+                    if pending:
+                        self._restore_retry = time.monotonic() + 15
+                        self._changed(restore[0])
             return
         if (
             self.manager.environment_files_missing
@@ -631,6 +632,17 @@ class EnvironmentSnapshots:
 
     async def before_recover(self, current: dict[str, Any] | None) -> dict[str, Any] | None:  # noqa: C901
         """Finish what an ended Manager left: a paused container, a snapshot, a restore."""
+        restore = self.pending_restore()
+        # Docker may have created the replacement before a failed start or Manager exit.
+        # Identify it before even unpausing it, while the original queue is still held.
+        if (
+            restore is not None
+            and restore["home_restored"] is not None
+            and current is not None
+            and current.get("Config", {}).get("Image")
+            != self._snapshot(id=restore["snapshot_id"])["image"]
+        ):
+            raise SnapshotError("restore_image_mismatch")
         if current is not None and current["State"].get("Paused"):
             await self._docker("unpause", self.manager.name)
             current = await self.manager.inspect_container()
@@ -658,10 +670,7 @@ class EnvironmentSnapshots:
         ).fetchall():
             # A rotation or failure the ended Manager had not finished removing.
             await asyncio.to_thread(_remove, self.root, row["id"])
-        restore = self.manager.db.execute(
-            "SELECT * FROM environment_restores WHERE state='accepted'"
-        ).fetchone()
-        if restore is None or restore["home_restored"]:
+        if restore is None or restore["home_restored"] is not None:
             return current
         snapshot = self._snapshot(id=restore["snapshot_id"])
         # Everything the restore needs is checked before the computer is touched; a
@@ -786,12 +795,10 @@ class EnvironmentSnapshots:
                 self.manager.db.execute("DELETE FROM environment_state WHERE key='recreated_from'")
 
     async def after_recover(self, *, created: bool) -> None:
-        restore = self.manager.db.execute(
-            "SELECT * FROM environment_restores WHERE state='accepted' AND home_restored "
-            "IS NOT NULL"
-        ).fetchone()
-        # Done means the environment really was created again from the snapshot.
-        if restore is not None and created:
+        restore = self.pending_restore()
+        # HOME is marked only after removal of the previous container. Recovery has
+        # now either created the replacement or resumed the verified container.
+        if restore is not None and restore["home_restored"] is not None:
             with self.manager.db:
                 self.manager.db.execute(
                     "UPDATE environment_restores SET state='done',finished=?,generation=?,"

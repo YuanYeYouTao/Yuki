@@ -452,6 +452,7 @@ class TraceReader:
             text += f"\n参数：{arguments}\n结果：{outcome}"
         elif entry and entry.kind in {
             "model_phases",
+            "social_delivery",
             "conversation_lock",
             "chat_preparation",
             "tool_disposition",
@@ -463,6 +464,8 @@ class TraceReader:
                 "outcome",
                 "logical_call_seconds",
                 "exclusive_seconds",
+                "http_seconds",
+                "transport_seconds",
                 "nested_seconds",
                 "prompt_tokens",
                 "completion_tokens",
@@ -472,9 +475,8 @@ class TraceReader:
                 "reused",
                 "executed",
             )
-            text += "\n" + json.dumps(
-                {k: info[k] for k in fields if k in info}, ensure_ascii=False, indent=2
-            )
+            if details := {k: info[k] for k in fields if k in info}:
+                text += "\n" + json.dumps(details, ensure_ascii=False, indent=2)
         content = redact_sensitive_text(text)
         offset = (page - 1) * 1200
         return content[offset : offset + 1200] + (

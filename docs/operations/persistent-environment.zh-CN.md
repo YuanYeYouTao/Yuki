@@ -72,7 +72,7 @@ external_agent 已移出环境工具和 Manager 新任务路径。用户电脑�
 - 三种来源：Yuki 的 `computer(action="snapshot"|"restore")`、本人桌面端（Client API `POST /computer/snapshots`、`/computer/restore`）、Manager 每日检查。快照与还原在 Manager worker 中串行执行，期间截图与输入动作排队，新的终端执行照常入队、快照结束后派发。暂停期间已运行的命令冻结后继续，显式 `timeout_seconds` 按墙钟可能提前到期。
 - 新快照就绪后才轮换最旧的一份，保留 `YUKI_SANDBOX_SNAPSHOT_KEEP` 份（默认 1 份，至少 1 份；`checkpoint_image` 指向的那份永不轮换）：先在与新快照就绪同一事务里记为 `rotated`（此后不再受理还原），再删完成标记、副本与镜像标签；Manager 中途结束时由恢复清理残留；创建失败（如磁盘写满）删除自己的部分产物，不动任何旧快照。正在运行的容器所基于的镜像 Docker 拒绝删除，标签留到下一次重建后由恢复清理。
 - 每日：距最新一份快照满 `YUKI_SANDBOX_SNAPSHOT_INTERVAL_HOURS`（且距上次检查也满）时检查 HOME（Manager 一侧）与 rootFS（环境内跳过所有挂载点）有没有 ctime 晚于上一份快照的条目；有变化才拍，没有只记检查时间、不占名额。本人持有控制权时推迟到交还后。没有任何快照时视为有变化，所以升级后 Manager 就绪即拍第一份。
-- 还原：写入 `environment_restores` 即接纳；停容器之前先确认快照仍为 `ready`、HOME 副本完整、镜像存在，任一不满足就记 `failed`（`snapshot_not_found`／`snapshot_incomplete`／`snapshot_image_missing`），原电脑不动。随后停止并删除原容器，`rsync --delete` 把该快照的 HOME 写回（媒体缓存与 Chromium 缓存不动），以该快照镜像经原 `recover()` 创建新环境，按当前档位补齐软件包（不按快照档位改配置；补装时机见下文“档位”）。旧代际已启动的执行结束为 `failed`、`interrupted`、`environment_restored`（附 `snapshot_id`），完成回执照常送到原 Work，不重放；未派发的执行在新环境里启动。Manager 中途结束时 `recover()` 继续收敛同一快照，HOME 写回完成前绝不启动环境；写回本身失败（如磁盘写满）时还原记 `failed`（`restore_home_partly_written`），环境以该快照镜像重建，可以再还原一次。只有容器确实重建后还原才记 `done`；`docker inspect` 的瞬时错误不被当成容器不存在。
+- 还原：写入 `environment_restores` 即接纳；停容器之前先确认快照仍为 `ready`、HOME 副本完整、镜像存在，任一不满足就记 `failed`（`snapshot_not_found`／`snapshot_incomplete`／`snapshot_image_missing`），原电脑不动。随后停止并删除原容器，`rsync --delete` 把该快照的 HOME 写回（媒体缓存与 Chromium 缓存不动），以该快照镜像经原 `recover()` 创建新环境，按当前档位补齐软件包（不按快照档位改配置；补装时机见下文“档位”）。旧代际已启动的执行结束为 `failed`、`interrupted`、`environment_restored`（附 `snapshot_id`），完成回执照常送到原 Work，不重放；未派发的执行在新环境里启动。Manager 中途结束时 `recover()` 继续收敛同一快照，HOME 写回完成前绝不启动环境；写回本身失败（如磁盘写满）时还原记 `failed`（`restore_home_partly_written`），环境以该快照镜像重建，可以再还原一次。HOME 写回后，容器重建并恢复就绪才记 `done`。若容器创建后启动失败或 Manager 重启，重试时以 `docker inspect` 读到的容器镜像引用核对原请求的目标快照。匹配且恢复就绪后用当前代际结算原请求，无需再次写回 HOME 或重建容器。镜像不符时报告 `restore_image_mismatch`，保持未就绪，保留原队列和容器。运行中的 Manager 沿用原还原请求退避重试。启动时遇到错配则报告启动失败。查询暂时失败仍按原操作恢复。
 - `checkpoint_image` 始终指向最新快照：容器丢失而 HOME 还在时，只从最新快照重建 rootFS，HOME 保持当前，`environment_status.recreated_from` 报告来源快照与时间点。
 - Manager 在暂停中结束：`recover()` 先 `unpause`，未完成的快照记 `failed`（`interrupted`），删除 `.partial` 目录与已打的标签。runsc 下暂停期间整环境 OOM 时，这份快照记 `failed`，旧快照不动。
 
@@ -89,6 +89,8 @@ external_agent 已移出环境工具和 Manager 新任务路径。用户电脑�
 ## 恢复、资源与网络
 
 Manager 在派发前持久化原请求、执行意图和 execd 会话标识。断线后先检查原生退出记录，否则接回原会话；原 `started` 标记阻止再次执行。PTY 暂未运行、握手超时、旧安装缺 heartbeat 都不能按年龄推断失败。提交未知时查原请求，不盲目重提。Bot 持久化完成回执后才确认 outbox；丢确认或重复读取不重开命令、不重置预算。
+
+命令入队会唤醒 Manager，按原顺序逐条派发，每次派发前都先处理快照与还原。还原遇到故障需要重试时，未派发的命令保留原执行号，环境就绪后按原顺序继续。当前 PTY 连接关闭时，Manager 按原执行号和会话核对 Supervisor 写入的退出记录。只有实际终态落库后才通知等待者。缺少退出记录的断连仍由周期巡检接回，持续入队也不会重置巡检时间。
 
 容器 ID 与启动时间共同组成环境代际。Bot/Manager 重启保留原容器和进程；实际环境重建后，旧普通任务记录真实中断，登记服务按策略恢复。容器 restart policy 为 `no`，由 Manager 完成自身检查后启动。升级 Manager 不会暗中删除或重建原环境。
 

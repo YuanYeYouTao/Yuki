@@ -1,0 +1,64 @@
+{
+  "execd": {
+    "3a55b812": {
+      "median_ms": {"total": 894.23, "observe": 449.175, "start": 446.035},
+      "rows": [
+        {"tty": false, "start": 591.7, "observe": 451.41, "total": 1046.5},
+        {"tty": true, "start": 555.93, "observe": 449.54, "total": 1008.21},
+        {"tty": false, "start": 519.49, "observe": 447.52, "total": 968.75},
+        {"tty": true, "start": 495.87, "observe": 449.4, "total": 950.17},
+        {"tty": false, "start": 460.11, "observe": 447.73, "total": 910.68},
+        {"tty": true, "start": 431.96, "observe": 443.71, "total": 877.78},
+        {"tty": false, "start": 410.86, "observe": 448.95, "total": 862.61},
+        {"tty": true, "start": 366.4, "observe": 450.08, "total": 819.4},
+        {"tty": false, "start": 353.67, "observe": 448.73, "total": 804.37},
+        {"tty": true, "start": 312.87, "observe": 449.66, "total": 765.36}
+      ]
+    },
+    "candidate": {
+      "median_ms": {"total": 84.535, "observe": 5.39, "start": 76.56},
+      "rows": [
+        {"tty": false, "notified": true, "start": 84.5, "observe": 5.82, "total": 92.19},
+        {"tty": true, "notified": true, "start": 63.04, "observe": 8.98, "total": 74.68},
+        {"tty": false, "notified": true, "start": 62.74, "observe": 5.57, "total": 70.08},
+        {"tty": true, "notified": true, "start": 73.2, "observe": 7.03, "total": 84.8},
+        {"tty": false, "notified": true, "start": 61.32, "observe": 4.96, "total": 69.11},
+        {"tty": true, "notified": true, "start": 76.04, "observe": 4.67, "total": 83.43},
+        {"tty": false, "notified": true, "start": 82.91, "observe": 4.67, "total": 90.36},
+        {"tty": true, "notified": true, "start": 77.08, "observe": 4.55, "total": 84.27},
+        {"tty": false, "notified": true, "start": 96.69, "observe": 5.61, "total": 105.04},
+        {"tty": true, "notified": true, "start": 79.46, "observe": 5.21, "total": 87.39}
+      ]
+    }
+  },
+  "command-observations": {
+    "84c4111b": {
+      "launch": {"queries": 8, "status": 1, "segments": 0},
+      "cursor": {"queries": 4, "status": 2, "segments": 2},
+      "observation_timeout": {"queries": 10, "status": 4, "segments": 4},
+      "initial_timeout": {"queries": 9, "status": 3, "segments": 3},
+      "before_wait": {"queries": 6, "status": 2, "segments": 2},
+      "exit": {"queries": 10, "status": 2, "segments": 1},
+      "receipt": {"queries": 3, "status": 0, "segments": 0}
+    },
+    "candidate": {
+      "launch": {"queries": 5, "status": 0, "segments": 0},
+      "cursor": {"queries": 2, "status": 1, "segments": 1},
+      "observation_timeout": {"queries": 3, "status": 1, "segments": 1},
+      "initial_timeout": {"queries": 2, "status": 1, "segments": 1},
+      "before_wait": {"queries": 1, "status": 0, "segments": 0},
+      "exit": {"queries": 10, "status": 1, "segments": 1},
+      "receipt": {"queries": 2, "status": 0, "segments": 0}
+    }
+  },
+  "service-observations": {
+    "84c4111b": {
+      "start": {"queries": 70, "status": 2, "segments": 1},
+      "steady": {"queries": 28, "status": 7, "segments": 1}
+    },
+    "candidate": {
+      "start": {"queries": 49, "status": 0, "segments": 0},
+      "steady": {"queries": 11, "status": 0, "segments": 0}
+    }
+  }
+}

@@ -570,6 +570,16 @@ async def test_trace_shows_every_step_of_a_turn_in_order(scene):
     (again, detail) = await scene.say("细看", [f"trace {number}", f"trace {number} {step}"])
     assert _text(again) == text
     assert SECRET_WORDS in _text(detail) and "succeeded" in _text(detail)
+    # Private details expose numeric observations without disclosing the sent text,
+    # merging the first chunk with the full answer or changing the timeline totals.
+    model = rows[order[1]].split(".")[0].strip()
+    delivery = rows[order[-1]].split(".")[0].strip()
+    received, sent = await scene.say(
+        "细看耗时", [f"trace {number} {model}", f"trace {number} {delivery}"]
+    )
+    assert "http_seconds" in _text(received) and "first_body" in _text(received)
+    assert "transport_seconds" in _text(sent)
+    assert SECRET_WORDS not in _text(received) + _text(sent)
     (listed,) = await scene.say("最近几轮", ["trace list"])
     assert re.search(rf"^{number} .*完成", _text(listed), re.M), _text(listed)
     (grouped,) = await scene.say("细看", [f"trace {number} {step}"], group=True)

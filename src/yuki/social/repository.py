@@ -963,7 +963,9 @@ class SocialOperationRepository:
             if row is None:
                 return {"status": "not_sent"}
             if detailed:
-                value = SocialOperationRepository._receipt(row).model_dump(mode="json")
+                value = SocialOperationRepository._receipt(row, include_prepared=False).model_dump(
+                    mode="json"
+                )
                 value.pop("platform_reference", None)
                 if row.status == "succeeded":
                     value["delivered_text_available"] = False
@@ -981,7 +983,6 @@ class SocialOperationRepository:
         result = receipt(parent)
         prepared = json.loads(parent.prepared_json) if parent.prepared_json is not None else None
         operations = {parent.id: parent}
-        parts = [receipt(parent, detailed=origin is not None)]
         complete_plan = True
         if parent.action == "send_message_sequence":
             count = parent.planned_parts
@@ -1010,31 +1011,33 @@ class SocialOperationRepository:
                 sent_messages=sum(part["status"] == "succeeded" for part in parts),
                 parts=parts,
             )
-        elif prepared is not None and "parts" in prepared:
-            # Current direct sends freeze their complete one-part transport plan.
-            # A Work reservation describes ownership, not another caption send.
-            result["parts"] = parts
-        elif planned_file_parts is not None:
-            result["file"] = parts[0]
-            if planned_file_parts > 1:
-                caption = await session.scalar(
-                    select(SocialOperationModel).where(
-                        SocialOperationModel.source_turn_id == f"social-caption:{parent.id}",
-                        SocialOperationModel.tool_call_id == "caption",
-                        SocialOperationModel.source_conversation_id == conversation_id,
-                        SocialOperationModel.target_kind == parent.target_kind,
-                        SocialOperationModel.target_id == parent.target_id,
-                        SocialOperationModel.action == "send_file_caption",
+        else:
+            parts = [receipt(parent, detailed=origin is not None)]
+            if prepared is not None and "parts" in prepared:
+                # Current direct sends freeze their complete one-part transport plan.
+                # A Work reservation describes ownership, not another caption send.
+                result["parts"] = parts
+            elif planned_file_parts is not None:
+                result["file"] = parts[0]
+                if planned_file_parts > 1:
+                    caption = await session.scalar(
+                        select(SocialOperationModel).where(
+                            SocialOperationModel.source_turn_id == f"social-caption:{parent.id}",
+                            SocialOperationModel.tool_call_id == "caption",
+                            SocialOperationModel.source_conversation_id == conversation_id,
+                            SocialOperationModel.target_kind == parent.target_kind,
+                            SocialOperationModel.target_id == parent.target_id,
+                            SocialOperationModel.action == "send_file_caption",
+                        )
                     )
-                )
-                result["caption"] = receipt(caption, detailed=origin is not None)
-                result["caption"]["text_planned"] = True
-                parts.append(result["caption"])
-                if caption is not None:
-                    operations[caption.id] = caption
-        elif parent.action == "send_message":
-            # An unplanned legacy file/caption cannot prove whole-call success.
-            complete_plan = False
+                    result["caption"] = receipt(caption, detailed=origin is not None)
+                    result["caption"]["text_planned"] = True
+                    parts.append(result["caption"])
+                    if caption is not None:
+                        operations[caption.id] = caption
+            elif parent.action == "send_message":
+                # An unplanned legacy file/caption cannot prove whole-call success.
+                complete_plan = False
         if prepared is not None and ("parts" in prepared or "message" in prepared):
             describe_parts(parts, prepared)
             if prepared.get("artifact") is not None:

@@ -425,14 +425,19 @@ async def record_trace(kind: str, payload: object) -> None:
         await scope.recorder.append(scope, kind, payload)
 
 
-async def record_confirmed_delivery(operation_id: str, event_id: int) -> None:
+async def record_confirmed_delivery(
+    operation_id: str, event_id: int, *, transport_seconds: float | None = None
+) -> None:
     """Post-commit diagnostic link; never controls or retries the actual send."""
     scope = current_trace.get()
     if scope is not None:
+        payload: dict[str, object] = {"social_operation_id": operation_id, "event_id": event_id}
+        if transport_seconds is not None:
+            payload["transport_seconds"] = transport_seconds
         await scope.recorder.append(
             scope,
             "social_delivery",
-            {"social_operation_id": operation_id, "event_id": event_id},
+            payload,
             delivery=(operation_id, event_id),
         )
 

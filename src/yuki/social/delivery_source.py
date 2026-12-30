@@ -97,8 +97,8 @@ async def capture_source(database: Database, context: SocialContext) -> dict[str
     }
 
 
-async def validate_source(session: AsyncSession, source: dict[str, Any]) -> None:
-    """Recheck revocation, never the lifetime of an already completed activation."""
+async def validate_source(session: AsyncSession, source: dict[str, Any]) -> str | None:
+    """Recheck revocation and return the source event's suppression status in this transaction."""
     context = source["context"]
     conversation = await session.get(CanonicalConversationModel, context["conversation_id"])
     if conversation is None or conversation.generation != source["generation"]:
@@ -126,10 +126,18 @@ async def validate_source(session: AsyncSession, source: dict[str, Any]) -> None
             or child_epoch != source.get("work_cancel_epoch")
         ):
             raise SocialError("emoji_source_cancelled")
-    event_id = context.get("trigger_event_id") or context.get("caused_by_event_id")
+    event_id = context.get("trigger_event_id")
+    if event_id is None:
+        event_id = context.get("caused_by_event_id")
+    suppression = None
     if event_id is not None:
-        event = await session.get(ChatEventModel, event_id)
-        if event is None or event.canonical_conversation_id != conversation.id:
+        suppression = await session.scalar(
+            select(ChatEventModel.suppression_status).where(
+                ChatEventModel.id == event_id,
+                ChatEventModel.canonical_conversation_id == conversation.id,
+            )
+        )
+        if suppression is None:
             raise SocialError("emoji_source_removed")
     actor = context.get("actor")
     person_id = actor.get("person_id") if actor is not None else None
@@ -137,32 +145,19 @@ async def validate_source(session: AsyncSession, source: dict[str, Any]) -> None
         select(person_enabled_condition(person_id))
     ):
         raise SocialError("permission_denied")
+    return suppression
 
 
 async def validate_delivery(
     session: AsyncSession, source: dict[str, Any], operation_id: str, *, resume: bool
 ) -> None:
     """Recheck the original event, its current actor and physical reservation."""
-    from yuki.identity.db_models import IdentityBindingModel
-    from yuki.identity.person_identity import same_person_condition
     from yuki.runtime.work_recovery_schema import deliveries
 
-    await validate_source(session, source)
+    suppression = await validate_source(session, source)
     original = source["context"]
-    event_id = original["trigger_event_id"]
-    if event_id is not None:
-        event = await session.get(ChatEventModel, event_id)
-        if event is None or event.suppression_status != "keeper":
-            raise SocialError("delivery_source_removed")
-        if event.author_person_id and event.author_account_id:
-            if not await session.scalar(
-                select(IdentityBindingModel.id).where(
-                    IdentityBindingModel.account_id == event.author_account_id,
-                    IdentityBindingModel.status == "active",
-                    same_person_condition(IdentityBindingModel.person_id, event.author_person_id),
-                )
-            ):
-                raise SocialError("delivery_source_transferred")
+    if original["trigger_event_id"] is not None and suppression != "keeper":
+        raise SocialError("delivery_source_removed")
     identity = source["work_id"]
     if identity is not None and resume:
         reserved = await session.scalar(

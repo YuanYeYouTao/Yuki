@@ -1,0 +1,144 @@
+{
+  "baseline": "3a55b812",
+  "units": "milliseconds, except SQL counts, bytes, VM instructions and GC collections",
+  "command": {
+    "before": {
+      "first": {
+        "dispatch_pass": 1,
+        "return_pass": 3,
+        "queue_ms": 503.27,
+        "start_ms": 19.51,
+        "execution_ms": 6.49,
+        "observation_ms": 480.32,
+        "total_ms": 1009.59
+      },
+      "batch_ms": [1011.88, 1517.96, 2024.17, 2525.14]
+    },
+    "after": {
+      "first": {
+        "dispatch_pass": 1,
+        "return_pass": 1,
+        "queue_ms": 1.45,
+        "start_ms": 18.87,
+        "execution_ms": 5.07,
+        "observation_ms": 3.78,
+        "total_ms": 29.18
+      },
+      "batch_ms": [35.53, 36.9, 139.95, 41.45]
+    }
+  },
+  "restore": {
+    "before": {
+      "queue_during_backoff": [2, 0],
+      "old_dispatches": 1,
+      "states": ["failed", "failed", "failed"],
+      "create_calls": 3
+    },
+    "after": {
+      "queue_during_backoff": [3, 3],
+      "old_dispatches": 0,
+      "states": ["queued", "queued", "queued"],
+      "create_calls": 1,
+      "dispatch_checks": 2,
+      "after_recovery": ["succeeded", "cancelled", "succeeded"]
+    }
+  },
+  "sweep_instructions": {
+    "completed": 8192,
+    "sqlite": "3.53.1",
+    "before": {
+      "active": 32875,
+      "legacy": 32827
+    },
+    "after": {
+      "active": 167,
+      "legacy": 71
+    }
+  },
+  "sequence": {
+    "before": {
+      "selects": 102,
+      "outbound_loads": [2, 3, 4, 5, 2, 3, 4, 5]
+    },
+    "after": {
+      "selects": 90,
+      "outbound_loads": [2, 3, 4, 5]
+    }
+  },
+  "inbound_loaded_bytes": {
+    "before_column_projection": 4718952,
+    "after": 0
+  },
+  "guard": {
+    "rows": 512,
+    "same_digest": true,
+    "metrics": {
+      "before": {
+        "median_ms": 22.511,
+        "p90_ms": 35.431,
+        "max_ms": 47.145,
+        "gc_per_generation": [1441, 131, 12]
+      },
+      "after": {
+        "median_ms": 8.9825,
+        "p90_ms": 9.721,
+        "max_ms": 9.935,
+        "gc_per_generation": [66, 6, 0]
+      }
+    },
+    "observations_ms_and_gc": {
+      "before": [
+        [47.145, 60, 5, 1],
+        [12.719, 60, 6, 0],
+        [39.678, 59, 6, 1],
+        [12.192, 61, 5, 0],
+        [35.431, 60, 5, 1],
+        [11.835, 60, 6, 0],
+        [33.848, 59, 6, 1],
+        [11.944, 61, 5, 0],
+        [11.532, 61, 5, 0],
+        [33.479, 59, 6, 1],
+        [11.721, 60, 6, 0],
+        [33.452, 60, 5, 1],
+        [12.622, 61, 5, 0],
+        [35.295, 60, 5, 1],
+        [11.686, 61, 5, 0],
+        [32.696, 59, 6, 1],
+        [33.103, 59, 6, 1],
+        [11.85, 61, 5, 0],
+        [11.486, 61, 5, 0],
+        [33.417, 59, 6, 1],
+        [11.57, 60, 6, 0],
+        [32.303, 60, 5, 1],
+        [11.595, 61, 5, 0],
+        [34.265, 59, 6, 1]
+      ],
+      "after": [
+        [9.935, 3, 0, 0],
+        [9.781, 3, 0, 0],
+        [9.721, 3, 0, 0],
+        [9.39, 2, 1, 0],
+        [9.277, 3, 0, 0],
+        [8.863, 3, 0, 0],
+        [9.035, 3, 0, 0],
+        [8.877, 3, 0, 0],
+        [8.84, 2, 1, 0],
+        [8.946, 3, 0, 0],
+        [8.924, 3, 0, 0],
+        [9.239, 3, 0, 0],
+        [8.93, 2, 1, 0],
+        [8.955, 2, 1, 0],
+        [8.935, 3, 0, 0],
+        [9.039, 3, 0, 0],
+        [8.851, 3, 0, 0],
+        [8.959, 2, 1, 0],
+        [8.847, 3, 0, 0],
+        [9.105, 3, 0, 0],
+        [8.985, 3, 0, 0],
+        [9.505, 3, 0, 0],
+        [8.98, 2, 1, 0],
+        [9.101, 3, 0, 0]
+      ]
+    }
+  }
+}

@@ -243,6 +243,8 @@
   {"question": "你会哪些技能", "page": "skills"},
   {"question": "那个技能过时了不要再用", "page": "skills"},
   {"question": "刚才怎么那么慢", "page": "diagnostics"},
+  {"question": "怎么查模型等了多久才开始返回", "page": "diagnostics"},
+  {"question": "刚才发消息等平台回执花了多久", "page": "diagnostics"},
   {"question": "怎么换成另一个模型", "page": "models"},
   {"question": "怎么调整模型思考档位", "page": "models"},
   {"question": "已有连接怎么新增模型", "page": "models"},
