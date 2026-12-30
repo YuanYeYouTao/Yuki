@@ -15,6 +15,8 @@
 
 ## 2026-12
 
+- [12-30 从首条确认到客户端显示](2026-12/turn-critical-path.md) · [等待登记](2026-12/decision-latency.md) · [协议清单](2026-12/checkpoint-cost.md) · [搜索与分页](2026-12/search-critical-path.md) · [客户端回放与真人入口计时](experiments/turn-critical-path-2026-12-30/)
+
 - [12-30 大结果与等待信号同轮装配](2026-12/work-input-capacity.md)
 - [12-30 发送回执与网关异常](2026-12/outbox-ack-followup.md) · [ACP 断轮与委派状态](2026-12/acp-reconcile.md) · [等待信号与根任务唤醒](2026-12/work-wake-followup.md) · [发送与任务收尾](2026-12/work-send-followup.md)
 - [12-30 私聊切换供应商后的实际请求验收](2026-12/provider-consumers.md)

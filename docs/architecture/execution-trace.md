@@ -34,7 +34,8 @@
   Agent 结束不等于消息送达，工具返回文本不等于外部效果已确认。
 - Social 成功投递及事件入账提交之后，可添加 `social_delivery` 诊断；
   `delivered_event_id` 由原成功回执与出站账本校验，保留原 source_event_id。
-  `transport_seconds` 记录该段原始 `operations.send` 调用的单调计时，包含适配器处理和等待回执，
+  本地账本路由在原子写入事件和回执后记录同样的关联，没有远端传输计时。查询或重放不补录。
+  远端的 `transport_seconds` 记录该段原始 `operations.send` 调用的单调计时，包含适配器处理和等待回执，
   已计入整轮 `social_transport_seconds`。段间等待和本地结算另计，缺失时不推算。
   跨会话投递分别保留原轮次和目标事件。关联写入失败不降级成功，不补发，旧记录不回填。
 

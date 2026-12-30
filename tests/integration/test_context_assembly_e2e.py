@@ -229,7 +229,7 @@ async def test_single_read_of_repeated_checkpoint_files(database, tmp_path, monk
     with pytest.raises(JournalUnavailable, match="work_journal_corrupt"):
         await restore(control)
     assert calls == 1
-    assert reads.total() == len(reads) == len(manifest["held"])
+    assert reads.total() == len(reads) == len(await store.reads(manifest))
 
 
 async def test_hot_save_owns_mutable_native_order_and_media(database, tmp_path, monkeypatch):

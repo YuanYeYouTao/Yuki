@@ -11,6 +11,8 @@ from pathlib import Path
 
 from yuki.web.models import WebSearchResponse, WebSearchSource
 
+_MAX_ENTRY_BYTES = 32768
+
 
 class BridgeState:
     def __init__(self, path: Path) -> None:
@@ -26,9 +28,13 @@ class BridgeState:
             return None
 
     def _access(self, key: str, value: WebSearchResponse | None) -> WebSearchResponse | None:
+        # Each original character needs at least one JSON byte, even before
+        # adding the rest of the entry. Avoid materializing a doomed large page.
+        if value and any(len(s.relevant_content) > _MAX_ENTRY_BYTES for s in value.sources):
+            return None
         document = asdict(value) if value else None
         payload = json.dumps(document, ensure_ascii=False, default=str) if document else None
-        if payload is not None and len(payload.encode()) > 32768:
+        if payload is not None and len(payload.encode()) > _MAX_ENTRY_BYTES:
             return None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:

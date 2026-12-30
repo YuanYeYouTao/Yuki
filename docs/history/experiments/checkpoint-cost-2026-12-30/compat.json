@@ -1,0 +1,16 @@
+{
+  "old_to_new": {
+    "equal": true,
+    "prior_held": true,
+    "same_refs": true,
+    "files": 8,
+    "manifest_bytes": 1089
+  },
+  "new_to_old": {
+    "equal": true,
+    "prior_held": true,
+    "same_refs": true,
+    "files": 8,
+    "manifest_bytes": 758
+  }
+}

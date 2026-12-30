@@ -6,21 +6,25 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-
-def escaped_character_length(character: str) -> int:
-    if character in '\\"\b\f\n\r\t':
-        return 2
-    return 6 if ord(character) < 0x20 else 1
+# Bound temporary slices in both JSON counters, independently of the page budget.
+_ENCODING_CHUNK = 65536
 
 
-def json_string_prefix(text: str, available: int) -> int:
-    """Longest original-character prefix, excluding its two JSON quotes."""
-    used = 0
-    for index, character in enumerate(text):
-        used += escaped_character_length(character)
-        if used > available:
-            return index
-    return len(text)
+def json_string_prefix(text: str, available: int, *, cursor_offset: int | None = None) -> int:
+    """Longest prefix fitting its JSON escapes and optional integer continuation."""
+    # Only encode slices of the shrinking undecided interval. A committed prefix
+    # never participates again. Total input to the encoder is linear in the page.
+    accepted, end = 0, min(len(text), available)
+    while accepted < end:
+        candidate = accepted + min((end - accepted + 1) // 2, _ENCODING_CHUNK)
+        added = len(json.encoder.encode_basestring(text[accepted:candidate])) - 2
+        cursor = 0 if cursor_offset is None else len(str(cursor_offset + candidate))
+        if added + cursor <= available:
+            accepted = candidate
+            available -= added
+        else:
+            end = candidate - 1
+    return accepted
 
 
 def json_key_text(key: Any) -> str:
@@ -60,8 +64,10 @@ def json_character_count(  # noqa: C901
             if remaining is not None and len(item) + 2 > remaining:
                 return remaining + 1
             size = 2
-            for start in range(0, len(item), 65536):
-                size += len(json.encoder.encode_basestring(item[start : start + 65536])) - 2
+            for start in range(0, len(item), _ENCODING_CHUNK):
+                size += (
+                    len(json.encoder.encode_basestring(item[start : start + _ENCODING_CHUNK])) - 2
+                )
                 if remaining is not None and size > remaining:
                     return remaining + 1
             return size
