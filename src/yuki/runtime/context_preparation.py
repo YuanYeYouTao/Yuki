@@ -27,6 +27,7 @@ type RecoveryContract = str | Callable[[], Awaitable[str | None]]
 class ProtocolRecoveryPreparation:
     snapshot: JournalSnapshot
     guard: WorkSourceGuard
+    journal: WorkJournal
 
 
 async def select_protocol_recovery(
@@ -40,9 +41,10 @@ async def select_protocol_recovery(
     if contract is None:
         return None
 
-    snapshot = await WorkJournal(
-        control.repository, storage_policy=control.deployment.storage_policy
-    ).load(control.lease, control.current["id"], contract, source_control=control)
+    journal = WorkJournal(control.repository, storage_policy=control.deployment.storage_policy)
+    snapshot = await journal.load(
+        control.lease, control.current["id"], contract, source_control=control
+    )
     if snapshot.reason != "resume" or snapshot.record is None:
         return None
     payload = json.loads(snapshot.record["payload_json"])
@@ -96,7 +98,7 @@ async def select_protocol_recovery(
     guard = WorkSourceGuard.restore(saved_guard)
     if not await guard.check(control):
         raise WorkConflict("work_source_changed")
-    return ProtocolRecoveryPreparation(snapshot, guard)
+    return ProtocolRecoveryPreparation(snapshot, guard, journal)
 
 
 async def prepare_context[T](

@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 READ_ACTIONS = {
     "list",
     "get",
+    "rate_limits",
     "read",
     "status",
     "stat",

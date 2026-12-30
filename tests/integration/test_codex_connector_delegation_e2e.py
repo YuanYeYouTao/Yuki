@@ -15,11 +15,13 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 from tests.integration.test_external_agent_bridge import accepted_work
 from tests.integration.test_external_agent_bridge import bridge as bridge
+from tests.support.manage_scene import MEMBER, OWNER, ManageScene
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from yuki_agent_connector import PROTOCOL_VERSION
@@ -235,6 +237,159 @@ async def test_codex_delegation_settles_from_the_native_terminal(bridge, tmp_pat
                     indent=2,
                 )
                 + "\n"
+            )
+        finally:
+            running.cancel()
+            if connector.stream is not None:
+                await connector.stream.close()
+            await asyncio.gather(running, return_exceptions=True)
+            connector.journal.close()
+
+
+@pytest.mark.parametrize("user", [OWNER, MEMBER], ids=["admin", "member"])
+async def test_private_codex_limits(bridge, tmp_path, monkeypatch, caplog, user):
+    """Owner lookup through both chat paths and the real Connector, no native turn."""
+    secret = "fixture-account-not-for-transport"
+    current = {
+        "primary": {"usedPercent": 12, "windowDurationMins": 90, "resetsAt": 1893456000},
+        "secondary": {"usedPercent": 100, "windowDurationMins": 10080},
+        "rateLimitReachedType": "rate_limit_reached",
+        "credits": {"balance": secret},
+    }
+    replies = [
+        {
+            "result": {
+                "rateLimitsByLimitId": {
+                    "codex": current,
+                    "extra": {"primary": {"usedPercent": 50}},
+                },
+                "rateLimits": current,
+                "accountId": secret,
+                "ordinaryUsageAllowed": False,
+            }
+        },
+        {"result": {"rateLimits": {"primary": {"usedPercent": 0}}, "ordinaryUsageAllowed": True}},
+        {"result": {"rateLimits": {"primary": {"usedPercent": 100, "resetsAt": 2**62}}}},
+        {"result": {"rateLimits": {"primary": {"usedPercent": True}, "secondary": {}}}},
+        {"result": {"rateLimits": {"primary": None, "secondary": None}}},
+        {"error": {"code": -32000, "message": secret, "data": {"email": secret}}},
+        {"error": {"code": -32601, "message": secret}},
+        {"error": {"code": -32600, "message": secret}},
+        {"error": {"code": -32600, "message": secret, "data": {"reason": "usageUnavailable"}}},
+    ]
+    calls, frames = [], []
+
+    async def handler(socket):
+        async for raw in socket:
+            message = json.loads(raw)
+            if "id" not in message:
+                continue
+            method = message["method"]
+            if method == "initialize":
+                answer = {"result": {"userAgent": "codex-fixture"}}
+            else:
+                calls.append((socket.request.path, method))
+                assert method == "account/rateLimits/read" and message.get("params") is None
+                answer = replies.pop(0)
+            await socket.send(json.dumps({"id": message["id"], **answer}))
+
+    monkeypatch.setattr(
+        connector_module,
+        "connect",
+        lambda url, **kw: connect(url, ssl=bridge.ssl, proxy=None, **kw),
+    )
+    async with (
+        ManageScene(bridge.database, tmp_path) as scene,
+        serve(handler, "127.0.0.1", 0) as listener,
+    ):
+        service = scene.app.external_agents
+        monkeypatch.setattr(bridge, "service", service)
+        person = scene.member if user == MEMBER else scene.owner
+        other = OWNER if user == MEMBER else MEMBER
+        grant = await bridge.chat.issue_for_operator(
+            person, str(uuid4()), str(uuid4()), purpose="connector"
+        )
+        device = await service.identity.pair(grant["code"], "Office")
+        endpoint = f"ws://127.0.0.1:{listener.sockets[0].getsockname()[1]}"
+        connector = Connector(
+            Config(
+                bridge.websocket_url,
+                device["device_id"],
+                device["token"],
+                instances=[
+                    Instance(name, "codex", "Codex", "unused", endpoint=f"{endpoint}/{name}")
+                    for name in ("one", "two")
+                ],
+            ),
+            Journal(tmp_path / "limits.sqlite3", namespace=device["device_id"]),
+        )
+        dispatch = connector.dispatch
+
+        async def capture(command):
+            response = await dispatch(command)
+            frames.append(response)
+            return response
+
+        monkeypatch.setattr(connector, "dispatch", capture)
+        running = asyncio.create_task(connector.run())
+        try:
+
+            async def available():
+                return [
+                    item for item in (await service.catalog(person))["instances"] if item["online"]
+                ]
+
+            async def both():
+                return len(await available()) == 2
+
+            await until(both)
+            chosen = next(item["id"] for item in await available() if item["local_id"] == "two")
+            command = f"agent limits {chosen}"
+            assert chosen in await scene.admin("agent Codex", user=user)
+            assert "私聊" in await scene.admin(command, user=user, group=True)
+            assert "本人" in await scene.admin(command, user=other)
+            assert not calls
+            (result,) = await scene.say("查一下第二台 Codex 额度", [command], user=user)
+            report = result["output"]
+            assert report.count("88%") == 1 and "90 分钟" in report
+            assert "2030-01-01T08:00:00+08:00" in report and "获取" in report
+            assert "剩余 0%" in report and "7 天" in report and "未知" in report
+            assert "rate_limit_reached" in report and "普通用量不可用" in report
+            assert "Yuki" in report
+            assert "extra" in report and "50%" in report
+            more = [await scene.admin(command, user=user) for _ in range(len(replies))]
+            full, rounded, missing, absent, failed, unsupported, refused, unavailable = more
+            assert "剩余 0%" in rounded and "已耗尽" not in rounded and "重置 未知" in rounded
+            assert "100%" in full and "普通用量可用" in full
+            assert "普通用量" not in rounded
+            assert "登录" in refused and "不支持" in unavailable
+            assert "未知" in missing and "未提供" in absent
+            assert "查询失败" in failed and "不支持" in unsupported
+            assert all("%" not in item for item in more[2:])
+            assert calls == [("/two", "account/rateLimits/read")] * len(frames)
+            assert secret not in str((frames, report, more, caplog.text))
+            assert all(connector.journal.original(frame["id"]) is None for frame in frames)
+            # An older connector can still list agents and use other commands.
+            driver = connector.drivers["two"]
+            driver.capabilities = [item for item in driver.capabilities if item != "rate_limits"]
+            connector.catalog_changed.set()
+
+            async def legacy():
+                return "rate_limits" not in service.declared_capabilities(
+                    device["device_id"], "two"
+                )
+
+            await until(legacy)
+            assert "连接器" in await scene.admin(command, user=user)
+            assert len(calls) == 1 + len(more)
+            ARTIFACT.mkdir(parents=True, exist_ok=True)
+            artifact = "limits-admin.json" if user == OWNER else "limits.json"
+            (ARTIFACT / artifact).write_text(
+                json.dumps(
+                    {"calls": calls, "results": [report, *more]}, ensure_ascii=False, indent=2
+                )
+                + "\n",
+                encoding="utf-8",
             )
         finally:
             running.cancel()

@@ -605,11 +605,13 @@ async def test_self_schedules_plugins_and_workers_only_read(scene, monkeypatch):
                 "yuki", json.dumps({"command": f"config set {LIMIT} 1"}), runtime
             )
             private = await execute("yuki", json.dumps({"command": "memory list"}), runtime)
+            quota = await execute("yuki", json.dumps({"command": "agent limits example"}), runtime)
             opened = await execute("yuki", json.dumps({"command": f"config get {LIMIT}"}), runtime)
         finally:
             current_invocation.reset(token)
         assert not result.ok and result.error_code == "own_message_required", name
         assert not private.ok and private.error_code == "own_message_required", name
+        assert not quota.ok and quota.error_code == "own_message_required", name
         assert opened.ok and str(before) in opened.data["output"], name
         refused[name] = result.error_code
     assert await _value(scene, LIMIT) == before
@@ -1117,6 +1119,9 @@ async def test_sharing_only_exposes_the_granted_resource(scene):
     )
     assert device not in str(shared) and instance not in str(shared)
     assert all(identity in str(shared) for identity in granted)
+    (limits,) = await scene.say("借用者看额度", [f"agent limits {instance}"], user=MEMBER)
+    assert limits["error"] == "not_found"
+    assert "离线" in await scene.admin(f"agent limits {instance}")
     stopped, agent, files = await scene.say(
         "先停再收回",
         [f"share stop {granted[0]}", f"share revoke {granted[0]}", f"computer revoke {granted[1]}"],

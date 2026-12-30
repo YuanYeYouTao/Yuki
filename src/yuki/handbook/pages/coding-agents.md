@@ -2,7 +2,7 @@
 name: coding-agents
 kind: feature
 summary: 编码 Agent：让她调用你电脑上的 Codex、Claude Code 等，派活、盯进度、接着做。
-keywords: codex, claude, claude code, antigravity, gemini cli, opencode, 编码 agent, 写代码, 派给 codex, 委派, 盯着, 接手会话, agent, acp, 让 claude 做
+keywords: codex, Codex 订阅, 订阅额度, 重置额度, 剩余额度, claude, claude code, antigravity, gemini cli, opencode, 编码 agent, 写代码, 派给 codex, 委派, 盯着, 接手会话, agent, acp, 让 claude 做
 ---
 ## 做什么
 
@@ -19,8 +19,11 @@ keywords: codex, claude, claude code, antigravity, gemini cli, opencode, 编码 
 - “盯着我终端里那个会话，跑完告诉我。”
 - “只准它改这个文件夹，不许联网。”
 - “现在哪些电脑和 Agent 在线？有哪些活还在跑？”
+- “电脑上的 Codex 还剩多少额度，什么时候重置？”
 
 在私聊里用 `/ai admin agent` 查看自己能用的电脑和 Agent，命令后面加名称可缩小范围。只有在线的电脑会报告操作系统和连接器版本。连接器可以转达 Claude Code 当前会话提供的可选模型，机主和该 Agent 的被授权人都能查。会话未建立、旧连接器没有上报或设备离线时，模型显示为“未报告”。
+
+本人私聊可以直接问，也可以用 `/ai admin agent limits <实例ID>`，编号从上面的列表里取。她用 `yuki("agent limits <实例ID>")` 查那台电脑上的 Codex，列出各窗口的剩余百分比、重置时间和获取时间。百分比由 Codex 取整，服务端报告的限制另列。用不了主模型时仍可手动发命令。电脑离线、连接器不支持或没查到，都不表示额度用完。借用的实例不能查。
 
 私聊里用 `yuki("delegation list")` 找到进行中的委派，`yuki("delegation stop <委派 ID>")` 请求停止。是否真的停下要看电脑回报，已有的文件改动会保留。
 

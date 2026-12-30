@@ -159,6 +159,17 @@ AGENT = Family(
             who="self",
             private=True,
         ),
+        Command(
+            "limits",
+            "查询本人电脑上 Codex 订阅的剩余额度和重置时间",
+            "<实例ID>",
+            _WORK,
+            "先用 agent 查看本人实例编号。只查所选实例当前登录的账户，"
+            "不代表 Yuki 的聊天模型额度。共享实例不能查。",
+            who="self",
+            private=True,
+            message_only=True,
+        ),
     ),
     ("电脑", "Agent", "连接器", "在线", "Windows", "macOS", "Linux"),
 )

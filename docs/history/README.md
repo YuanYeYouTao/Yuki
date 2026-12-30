@@ -15,6 +15,7 @@
 
 ## 2026-12
 
+- [12-30 开放群语音按需转写](2026-12/voice-admission.md) · [顺序多轮检查点](2026-12/checkpoint-growth.md) · [多轮协议回放](experiments/checkpoint-2026-12-30/) · [Codex 实例订阅额度](2026-12/subscription-limits.md)
 - [12-30 接纳后的工作状态与显式结束](2026-12/work-explicit-finish.md) · [搜索和网页读取](2026-12/search-latency-followup.md) · [模型请求阶段与流式边界](2026-12/model-http-followup.md)
 - [12-30 从消息到确认的等待优化](2026-12/turn-latency.md)
 - [12-30 首响与规模优化任务书](2026-12/scale-paths.md) · [执行、对照和复审记录](experiments/scale-2026-12-30/)

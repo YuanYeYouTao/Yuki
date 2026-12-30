@@ -147,6 +147,7 @@ class WorkSession:
             and recovery.snapshot.record["contract"] == self.contract
         ):
             loaded = recovery.snapshot
+            self.journal = recovery.journal
         else:
             loaded = (
                 await self.journal.load(

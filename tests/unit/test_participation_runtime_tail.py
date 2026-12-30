@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from tests.support.agent_backend import StubAgentBackend
-from tests.support.work_compaction_capacity_helpers import _runtime, _session
+from tests.support.work_compaction_capacity_helpers import (
+    _runtime,
+    _session,
+    assert_recovered_owner,
+)
 from tests.unit.test_current_activation_material import _saved
 from tests.unit.test_history_dispatch_ownership import _scene
 
@@ -272,11 +276,11 @@ async def test_exact_work_recovery_keeps_paid_input_then_allows_later_feedback(d
     original = transcript.request()
     replay = await execution.prepare_request(0, (), WebMode.DISABLED)
     assert replay.request.messages == original.messages
-    assert replay.request.continuation_items == original.items
+    assert_recovered_owner(replay.request.continuation_items, original.items, control)
     assert replay.request.continuation == checkpoint
     assert not backend.reads
     later = await execution.prepare_request(1, (), WebMode.DISABLED)
-    assert later.request.continuation_items[:-1] == original.items
+    assert later.request.continuation_items[:-1] == replay.request.continuation_items
     assert _participation(later.request.continuation_items[-1]) == backend.value
     assert len(backend.reads) == 1 and not provider.requests
 

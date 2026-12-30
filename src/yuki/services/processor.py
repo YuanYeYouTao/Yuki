@@ -866,16 +866,6 @@ class MessageProcessor:
 
         if not direct_turn:
             if record.author_is_human():
-                if deferred_open:
-                    try:
-                        record, audio = await self._prepare_audio_source(
-                            message, sender, record, turn_snapshot
-                        )
-                    except (TurnInterruptedError, TurnSupersededError, WorkConflict):
-                        return ProcessResult(True, reason="turn_interrupted")
-                    if _audio_failed(audio, decision.content or message.text, has_media_input):
-                        # This passive observation has no recipient for a failure reply.
-                        return ProcessResult(True, reason="asr_" + audio.error)
                 observed = _HumanTurn(
                     message,
                     sender,
@@ -884,7 +874,6 @@ class MessageProcessor:
                     turn_snapshot,
                     turn_token,
                     has_media_input,
-                    audio=audio if deferred_open else None,
                 )
                 self._observed_human_turns[record.id] = observed
                 # Same bound as the controller's recent event window; this is a
@@ -901,14 +890,28 @@ class MessageProcessor:
                     return original
                 if not policy.auto_reply_enabled:
                     return ProcessResult(False, reason="group_observed")
+                selected: tuple[OrdinaryParticipationBinding | None, OrdinaryReason] | None = None
                 if deferred_open and not policy.semantic_participation_enabled:
-                    return await self._defer_ordinary(observed, None, "group_open")
-                if self._participation is not None and policy.semantic_participation_enabled:
+                    selected = None, "group_open"
+                elif self._participation is not None and policy.semantic_participation_enabled:
                     with turn_detail("participation_binding"):
-                        found = await self._participation.continuation_for_event(record.id)
-                    if found is not None:
-                        implicit_binding, implicit = found
-                        return await self._defer_ordinary(observed, implicit_binding, implicit)
+                        selected = await self._participation.continuation_for_event(record.id)
+                if selected is None:
+                    return ProcessResult(False, reason="group_observed")
+                # Keep each selected open-floor voice in history even when a
+                # later message becomes the trigger during the quiet window.
+                if deferred_open and ASRService.has_audio(message):
+                    async with self._ordinary_locks.setdefault(record.id, asyncio.Lock()):
+                        if observed.audio is None:
+                            try:
+                                observed.record, observed.audio = await self._prepare_audio_source(
+                                    message, sender, record, turn_snapshot
+                                )
+                            except (TurnInterruptedError, TurnSupersededError, WorkConflict):
+                                return ProcessResult(True, reason="turn_interrupted")
+                        if _audio_failed(observed.audio, message.text, has_media_input):
+                            return ProcessResult(True, reason="asr_" + observed.audio.error)
+                return await self._defer_ordinary(observed, *selected)
             return ProcessResult(False, reason="group_observed")
 
         binding = None
@@ -1085,11 +1088,8 @@ class MessageProcessor:
                     )
                 except TurnInterruptedError:
                     continue
-                if not complete.content or (
-                    complete.audio.error
-                    and not complete.audio.transcript
-                    and not observed.has_media_input
-                    and not observed.message.text.strip()
+                if not complete.content or _audio_failed(
+                    complete.audio, observed.message.text, observed.has_media_input
                 ):
                     continue
                 binding = observed.binding
@@ -1269,6 +1269,7 @@ class MessageProcessor:
                             turn_snapshot,
                             turn_token=None if existing_work else turn_token,
                         )
+                        turn.record, turn.audio = record, audio
                 if _audio_failed(audio, decision.content or message.text, turn.has_media_input):
                     return None
                 if is_overlong:
@@ -1323,6 +1324,8 @@ class MessageProcessor:
                 if audio is not None and _audio_failed(
                     audio, decision.content or message.text, turn.has_media_input
                 ):
+                    if not turn.direct:
+                        return ProcessResult(True, reason="asr_" + audio.error)
                     sent = await self._send_text(
                         message, sender, audio.failure_message, turn_snapshot=turn_snapshot
                     )
