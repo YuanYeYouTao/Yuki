@@ -65,6 +65,13 @@ def selected_test_soul():
 
 
 @pytest.fixture
+def loopback_provider(monkeypatch):
+    """Keep synthetic model traffic on the local vendor, including on proxied hosts."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+
+@pytest.fixture
 def tool_delivery_evidence(request):
     """Keep this scenario's actual evidence even when its assertions fail."""
     root = request.config.rootpath

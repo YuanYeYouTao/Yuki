@@ -5,15 +5,20 @@ connection appears active, a shared credential or a backup changes inadvertently
 a saved route is shown as active before restart, or an old revision overwrites it.
 Include a return to an explicit chain and the original drawing default, an
 independent semantic key loaded before restart, and a real loopback dispatch.
+Fail if the restarted semantic client reports the route but sends a different
+model or credential, misses the configured endpoint or rejects its response model.
 """
 
 import json
 import tomllib
 from pathlib import Path
 
+import pytest
 from tests.integration.test_command_secrets_e2e import FIRST, SECOND
 from tests.integration.test_management_provider_e2e import apply
+from tests.integration.test_participation_latency_trace_fields import make_snapshot
 from tests.support.manage_scene import ManageScene
+from tests.support.one_api_vendor import OneApiVendor
 
 from yuki.model_runtime.connections import CONNECTION_KEYS
 from yuki.model_runtime.models import ModelTask
@@ -28,7 +33,7 @@ def _save(case, receipts):
     (folder / f"{case}.json").write_text(text, "utf-8")
 
 
-async def test_discover_reuse_rotate_and_restore(database, tmp_path):
+async def test_discover_reuse_rotate_and_restore(database, tmp_path, loopback_provider):
     async with ManageScene(database, tmp_path, names=("main", "backup", "other")) as scene:
         await scene.admin("model fallback backup")
         await scene.admin("model route image_generation auto")
@@ -83,14 +88,31 @@ async def test_discover_reuse_rotate_and_restore(database, tmp_path):
         _save("routing", [before["purposes"], changed, restore["change"], restored["purposes"]])
 
 
-async def test_independent_restart_and_semantic_receipt(database, tmp_path):
-    extra = """
+@pytest.fixture
+def observer_vendor(loopback_provider):
+    def reply(body):
+        answers = {
+            name: {
+                "type": "choice",
+                "choice": "unknown",
+                "probabilities": {k: float(k == "unknown") for k in question["criteria"]},
+            }
+            for name, question in body["questions"].items()
+        }
+        return 200, {"model": "observe-1-remote", "answers": answers}
+
+    with OneApiVendor({"/observe": reply}) as vendor:
+        yield vendor
+
+
+async def test_independent_restart_and_semantic_receipt(database, tmp_path, observer_vendor):
+    extra = f"""
 [semantic_observation]
 route = "obs"
 [semantic_observation.connections.obs]
 provider = "custom"
 api_key_env = "SYNTHETIC_OBSERVER"
-endpoint = "http://127.0.0.1:1/observe"
+endpoint = "{observer_vendor.origin}/observe"
 request_model = "observe-1"
 response_model = "observe-1-remote"
 """
@@ -126,6 +148,12 @@ response_model = "observe-1-remote"
         assert active["running"]["semantic"] == "obs"
         assert active["purposes"]["memory_dream"]["running"] == ["aux"]
         assert not active["pending_restart"]
+        observer = scene.app.semantic_participation._observer
+        observation = await observer.evaluate(await make_snapshot(database))
+        assert observation.provider == "obs" and observation.model_revision == "observe-1-remote"
+        (request,) = observer_vendor.requests
+        assert request["path"] == "/observe" and request["body"]["model"] == "observe-1"
+        assert request["authorization"] == f"Bearer {FIRST}"
         scene.answers["/embeddings"] = lambda _: (
             200,
             {"data": [{"index": 0, "embedding": [1.0, 0.0]}], "usage": {"total_tokens": 1}},
@@ -135,4 +163,10 @@ response_model = "observe-1-remote"
             row["path"].endswith("/embeddings") and row["authorization"] == f"Bearer {FIRST}"
             for row in scene.vendor.requests
         )
-        _save("pending", [receipt, active["purposes"]])
+        semantic = {
+            "provider": observation.provider,
+            "request_model": request["body"]["model"],
+            "response_model": observation.model_revision,
+            "key_matches": True,
+        }
+        _save("pending", [receipt, active["purposes"], semantic])
