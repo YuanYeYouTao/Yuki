@@ -147,20 +147,30 @@ async def test_acquire_uses_database_time_after_waiting_for_writer(database, tmp
             yield writer
 
     monkeypatch.setattr("yuki.runtime.work_repository.time", SimpleNamespace(time=lambda: 0))
-    async with original_writer():
-        monkeypatch.setattr(database, "immediate_session", queued_writer)
-        candidate = asyncio.create_task(repository.acquire(env.context.conversation_id, 1))
-        await asyncio.wait_for(waiting.wait(), 2)
-        assert not candidate.done()
-    lease = await asyncio.wait_for(candidate, 2)
+    seconds = 60
+    deadline = (func.julianday("now") - 2440587.5) * 86400 + seconds
+    async with asyncio.TaskGroup() as tasks:
+        async with original_writer() as holder:
+            monkeypatch.setattr(database, "immediate_session", queued_writer)
+            candidate = tasks.create_task(
+                repository.acquire(env.context.conversation_id, 1, seconds=seconds)
+            )
+            # An early return must fail here instead of leaving the holder waiting.
+            candidate.add_done_callback(lambda _: waiting.set())
+            await waiting.wait()
+            assert not candidate.done()
+            earliest = await holder.scalar(select(deadline))
+    lease = candidate.result()
     assert lease is not None and await repository.valid(lease)
     async with database.read_session() as reader:
-        remaining = await reader.scalar(
-            select(scope.c.lease_until - (func.julianday("now") - 2440587.5) * 86400).where(
-                scope.c.conversation_id == lease.conversation_id
+        expires, latest = (
+            await reader.execute(
+                select(scope.c.lease_until, deadline).where(
+                    scope.c.conversation_id == lease.conversation_id
+                )
             )
-        )
-    assert 55 < remaining <= 60
+        ).one()
+    assert earliest <= expires <= latest
 
 
 @pytest.mark.parametrize("operation", ["release", "renew"])
