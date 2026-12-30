@@ -1,5 +1,34 @@
 # 更新日志
 
+## 4.2.2
+
+Yuki 可以分开选择搜索与读页服务，几项独立查询可以一起做，长任务和分段消息中断后也能按原回执接续。详见 [4.2.2 全部改动与 PR](docs/releases/v4.2.2.md)。从 4.2.1 升级前请按[升级指南](docs/upgrade-4.2.2.md)停写并备份。
+
+Yuki can use different services for search and page reading, run independent queries together and resume interrupted tasks and messages from their receipts. See the [full release notes and PRs](docs/releases/v4.2.2.en.md) and [upgrade guide](docs/upgrade-4.2.2.en.md).
+
+### 新功能 / New
+
+- 超级管理员私聊可以指定哪些用途走 DeepSeek 独立搜索或 Tavily，读网页可以单独选择。比如“只换主聊天的联网搜索，读网页用直读，插件和聊天模型都不动”。
+- In private chat, a superuser can choose DeepSeek or Tavily for a particular use and select page reading independently. Chat models and plugin settings can stay as they are.
+- 本人私聊可以问电脑上 Codex 的可用额度和重置时间。需要支持此查询的连接器 0.10.15 和本机 Codex。Yuki 自己的 ChatGPT 订阅另查官方用量页。
+- Ask in private about the limits and reset times of Codex on your computer. This requires Connector 0.10.15 and a local Codex that reports limits. Check Yuki’s own ChatGPT plan on the provider’s usage page.
+- 从客户端查看同一条回复的分段投递结果。需要核实时，可按原操作追查各段，已成功、未发送和结果未知的部分分别显示。
+- Inspect the parts of a message from the original operation and distinguish confirmed delivery, unsent parts and unknown outcomes.
+
+### 响应与接续 / Responsiveness and recovery
+
+- 不相互依赖的工具读取可以同时执行。模型连接可复用，长对话接着做时只保存变化的部分。开放群的语音按需转写。
+- Independent reads can run concurrently. Yuki reuses model connections, saves incremental changes on long tasks and transcribes voice messages on demand in open groups.
+- 普通对话中，Yuki 明确决定结束、整批发送成功确认后，可以省去最后一次模型请求。工作还在进行、部分失败或未获确认时，仍可继续处理。
+- When Yuki chooses to finish an ordinary reply and the whole batch is confirmed, she can skip the last model call. Ongoing work, partial failures and uncertain outcomes can still need follow-up.
+- 任务按自己的结果唤醒。重启后沿原任务和调用恢复工具结果、图片及发送进度，不会因为回执不明就重新发一次。多人同时在线时，个人视图按相关变化刷新。
+- Tasks wake on their own results. Recovery keeps the original tool results, images and send progress, leaving uncertain sends for verification. Personal views refresh for relevant changes.
+
+### 升级 / Upgrade
+
+- 数据库从 `0187` 升至 `0191`。有新投递依据的记录会阻止降回 `0187`，不要删回执或用旧库覆盖新消息。Client API 从 21 升至 23，设备协议仍为 5，Plugin API 仍为 10.0。
+- The database moves from `0187` to `0191`. Stored dispatch information prevents a downgrade to `0187`. Preserve new messages and receipts. Client API advances from 21 to 23. Device protocol 5 and Plugin API 10.0 stay the same.
+
 ## 4.2.1
 
 - 支持在私聊里一键更新。配套 Desktop 按连接开启授权后，Yuki 可以查看这台电脑能更新的项目，按选择交给原安装端执行，重启后也能按编号查结果。超级管理员可以更新由 Desktop 托管的服务端。仅通过网址配对的服务端仍由主机管理员更新。

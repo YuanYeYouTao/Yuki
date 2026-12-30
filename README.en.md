@@ -1,4 +1,4 @@
-<!-- release-baseline: version=4.2.1 schema=0187 -->
+<!-- release-baseline: version=4.2.2 schema=0191 -->
 
 [中文](README.md) · English
 
@@ -17,7 +17,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue" alt="AGPL-3.0-only License"></a>
 </p>
 
-[Install](#install) · [Desktop client](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Help (Chinese)](docs/help.md) · [What's new in 4.2.1](docs/releases/v4.2.1.en.md)
+[Install](#install) · [Desktop client](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Help (Chinese)](docs/help.md) · [What's new in 4.2.2](docs/releases/v4.2.2.en.md)
 
 <p>QQ group <code>1049765710</code></p>
 
@@ -31,15 +31,16 @@ She doesn't only live in a chat app, either. She lives in a container and has a 
 
 <p align="center"><img src="img/showcase/send.gif" alt="Sending Yuki a message in Yuki Desktop, and her reply" width="735"></p>
 
-## What’s new in 4.2.1
+## What’s new in 4.2.2
 
-- **Configure models in chat.** A superuser can ask “Use the new connection for nightly memory. Keep chat and its fallbacks.” Adjust reasoning for API models or a ChatGPT plan, then check which settings took effect.
-- **Draw, edit and teach.** Give Yuki reference images to edit with an image API. Show her how to write your weekly report and save the procedure as a skill. Ask about a feature and she can look it up in her own handbook.
-- **Exchange files with a computer.** Grant someone access to all files in `Yuki-Received` without sharing an agent or the rest of the computer.
+- **Search and read pages separately.** Ask Yuki to use DeepSeek for search and read linked pages directly, keeping your chat model. She can run independent lookups in parallel.
+- **Pick up interrupted work.** After a restart Yuki checks the original receipts for each part of a message. She can continue unsent parts and leaves uncertain deliveries for verification.
+- **Less waiting between steps.** Personal views refresh when their data changes. Yuki reuses model connections and can finish an ordinary reply as soon as the platform confirms the whole batch, saving a model call.
+- **Check Codex usage on your computer.** With Connector 0.10.15, ask in private when your local Codex allowance resets. Yuki’s own ChatGPT plan has a separate usage page.
 
-**One-click updates.** Opt in for a connection in a compatible Desktop build, then ask Yuki in private, “Check for updates and install only the connector.” Select several components together or check each result later. Updating a managed server requires a superuser.
+**Upgrading from 4.2.1?** Save running work and back up before migrating the database from `0187` to `0191`. Older Desktop clients can still connect.
 
-[All PRs and new features](docs/releases/v4.2.1.en.md) · [Upgrade from 4.2.0](docs/upgrade-4.2.1.en.md) · [Plugin API 10.0 migration](docs/plugin-development/api-10.0-migration.md)
+[All PRs and new features](docs/releases/v4.2.2.en.md) · [Upgrade from 4.2.1](docs/upgrade-4.2.2.en.md) · [Desktop downloads](https://github.com/Institute-of-Agent-Life/Yuki-Desktop/releases)
 
 ## Work
 

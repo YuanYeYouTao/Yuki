@@ -80,7 +80,9 @@ Copy the [installation prompt](install-with-ai.en.md) into an AI assistant that 
 
 ## Upgrade
 
-To upgrade from 4.2.0, follow the [4.2.1 upgrade guide](upgrade-4.2.1.en.md) to back up your deployment and review plugin permissions and file sharing. Run the 4.2.1 installer in the existing directory. From 4.1.0, also read the [4.2.0 upgrade guide](upgrade-4.2.0.en.md). Coming from 4.0.2, also read the [4.1 upgrade guide](upgrade-4.1.0.en.md) for platform settings and the device protocol. For 3.9.0 or older, start with the [4.0 upgrade guide](upgrade-4.0.2.en.md).
+Upgrading from 4.2.1? Follow the [4.2.2 upgrade guide](upgrade-4.2.2.en.md) to stop writes and make a consistent backup. Run the 4.2.2 installer in the existing directory. The database advances from `0187` to `0191`. A downgrade to `0187` is blocked while delivery records still contain dispatch information.
+
+From 4.2.0, also review plugin permissions and file sharing in the [4.2.1 upgrade guide](upgrade-4.2.1.en.md). From 4.1.0, also read the [4.2.0 upgrade guide](upgrade-4.2.0.en.md). Coming from 4.0.2, also read the [4.1 upgrade guide](upgrade-4.1.0.en.md) for platform settings and the device protocol. For 3.9.0 or older, start with the [4.0 upgrade guide](upgrade-4.0.2.en.md).
 
 ### Profiles created by older installers
 
