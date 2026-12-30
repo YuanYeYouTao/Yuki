@@ -26,9 +26,10 @@
 - `model_invocations.runtime_turn_id` 取写入时所在 trace 的 turn ID，与该轮
   `execution_trace_entries.turn_id` 一致；Work 唤醒等没有入站关联、但在 trace 内的轮次同样
   落到实际轮次。不在任何 trace 内的调用才沿已绑定的关联，没有则为空。
-  按轮核对：`execution_trace_entries` 中 `kind='model_phases'` 的条数与同 `turn_id` 的
-  `model_invocations` 行数对照（逻辑调用），物理请求看 `physical_request_count`。被取消的调用
-  只在 `model_phases` 标 `outcome=cancelled`，没有 `model_invocations` 行。
+  核对逻辑调用时，按同一 `turn_id` 和 `task` 对照 `execution_trace_entries` 的
+  `kind='model_phases'` 与 `model_invocations`，物理请求看 `physical_request_count`。
+  共享模型执行器取消调用时只在 `model_phases` 标 `outcome=cancelled`，没有
+  `model_invocations` 行。独立模型搜索沿用 Bridge 的计量，调用中取消仍记失败行。
 - 接收与已发送正文继续查询 chat_events；投递状态继续查询原 Social 持久回执。
   Agent 结束不等于消息送达，工具返回文本不等于外部效果已确认。
 - Social 成功投递及事件入账提交之后，可添加 `social_delivery` 诊断；
@@ -140,12 +141,25 @@ HTTP transport 含 httpx 自身连接池/调度，不等于精确网络服务时
 只计实际 HTTP post。配置/容量拒绝可为零，native 工具不确定运输按原单次请求合同处理。
 旧记录没有 phase_version/分段时标 unknown，不反推历史分段。
 
-订阅路线的 `nested_seconds.authorization` 累计读取当前凭据、等待和续期所花的时间。共享模型连接池的
-`http_seconds` 按物理派发顺序记录每次 POST 从调用 HTTP 客户端到收到响应头（`headers`）、
-首块非空原始正文（`first_body`）的秒数。两个时刻共用起点，均在 `transport` 内。连接失败、
-空正文或未安装接收计时的客户端只保留观察到的字段，空对象表示未观察到响应阶段。
-文件上传、清理不构成模型派发。首块可能只是流式事件注释，不能当作首个生成词或完整工具调用。
-私聊时间线的模型和送达步骤详情按已有权限返回这些计时。送达仍是单个确认时刻，累计耗时不变。
+订阅路线的 `nested_seconds.authorization` 累计读取当前凭据、等待和续期所花的时间。
+`http_seconds` 按模型 POST 的物理派发顺序记录。每次尝试以内层 HTTP 客户端调用为共同起点，
+各时刻单位为秒，均在 `transport` 内。只在同一次尝试内用后一个时刻减前一个，不能相加。
+
+| 字段 | 已观察到的阶段 |
+| --- | --- |
+| `write_start` | 开始写模型请求头。此前可能包含等连接池、建连、代理隧道与 TLS |
+| `read_start` | 客户端开始等待响应头。此前可能发生写错误，不证明请求写完或已受理 |
+| `headers` | HTTP 客户端已收到响应头 |
+| `first_body` | 收到首块非空原始字节。可能只是流式事件注释，不能当作首个生成词或完整调用 |
+| `body_complete` | HTTP 客户端读完整个响应并返回。空体、拒绝和不完整的协议事件也能完成传输 |
+
+仅使用 HTTP 客户端和传输层已提供的事件。代理 CONNECT、文件上传、清理和续期不算模型派发。
+调用方已占用传输 trace 时保留其原回调。取消、断连、空正文或没有相应钩子时只记实际观察到的字段，
+空对象表示没有观察到上述阶段。任何时刻都不授予重试、计费判定或提前执行工具的资格。
+独立模型搜索由原搜索工具关联，按 `task=web_search` 单列。它不占用 Main 的模型名额，
+以 `provider` 记录该次独立调用，缓存命中不虚构模型调用。它的时间已包含在工具跨度内，
+不能再计入 Main 的后续请求。私聊时间线的模型和送达步骤详情按已有权限返回这些计时。
+送达仍是单个确认时刻，累计耗时不变。
 
 用途配了[备用链](model-providers.md#显式备用链)时，`model_phases` 另含 `route_hops`：按顺序列出
 本次 execute 经过的每一跳 `profile_id`、`outcome`（`success`/`failed_not_accepted`/`failed`/
