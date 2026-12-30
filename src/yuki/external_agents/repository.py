@@ -55,7 +55,7 @@ from yuki.external_agents.identity import ConnectorIdentityService, notify_peopl
 from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use, shared_run_state
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, person_root_id, same_person_id
-from yuki.persistence.commit_hints import mark_agent_update, mark_change
+from yuki.persistence.commit_hints import mark_agent_update, mark_change, mark_run_results
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, move_work
@@ -1054,6 +1054,7 @@ class AgentRepository:
             )
         )
         if row.work_id is not None:
+            mark_run_results(session, {row.work_id})
             await WorkRepository.resettle_deferred(session, row.work_id)
 
     async def _settle_lost_turn(

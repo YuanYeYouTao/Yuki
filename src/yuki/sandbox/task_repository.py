@@ -12,6 +12,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 
+from yuki.persistence.commit_hints import mark_run_results
 from yuki.persistence.database import Database
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 
@@ -383,6 +384,7 @@ class SandboxTaskRepository:
                 if isinstance(owner, str):
                     from yuki.runtime.work_repository import WorkRepository
 
+                    mark_run_results(session, {owner})
                     await WorkRepository.resettle_deferred(session, owner)
                 progress = ended.progress_json
             else:

@@ -20,6 +20,7 @@ from yuki.runtime.work_repository import (
     deliver_notices,
     encode_json,
     move_work,
+    queue_work,
 )
 from yuki.runtime.work_schema_v1 import inputs, journal, work
 from yuki.runtime.work_source import source_variant
@@ -314,6 +315,7 @@ async def manage_work(
                             ),
                         }
                     ],
+                    run_result=True,
                 )
             await WorkRepository.resettle_deferred(session, parent_id)
         return revision + 1, state
@@ -326,13 +328,11 @@ async def manage_work(
         .where(waits.c.work_id == identity, waits.c.status == "active")
         .values(status="cancelled", updated=now)
     )
-    await session.execute(
-        move_work(
-            work.c.id == identity,
-            state="queued",
-            reason="operator_resume",
-            checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-        )
+    await queue_work(
+        session,
+        work.c.id == identity,
+        reason="operator_resume",
+        checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
     )
     # Keep journal, budgets, inputs, source, failure attempts and not_before.
     await continue_lost_response(session, identity)

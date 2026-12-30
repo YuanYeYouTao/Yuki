@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
+from sqlalchemy import ColumnElement, Select, case, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +44,7 @@ from yuki.runtime.work_repository import (
     WorkRepository,
     deliver_notices,
     move_work,
+    queue_work,
     waiting_for_another_run,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
@@ -453,6 +454,7 @@ class Delegations:
                     "payload_json": json.dumps({"text": text}, ensure_ascii=False, sort_keys=True),
                 }
             ],
+            run_result=True,
         )
         await session.execute(
             update(children)
@@ -625,14 +627,12 @@ class Delegations:
             .where(waits.c.work_id == parent_id, waits.c.status == "active")
             .values(status="cancelled", updated=time.time())
         )
-        await session.execute(
-            move_work(
-                work.c.id == parent_id,
-                work.c.state.in_(("waiting_external", "waiting_user")),
-                state="queued",
-                reason="delegation_requires_action",
-                checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            )
+        await queue_work(
+            session,
+            work.c.id == parent_id,
+            work.c.state.in_(("waiting_external", "waiting_user")),
+            reason="delegation_requires_action",
+            checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
         )
 
     async def _observed(
@@ -799,7 +799,7 @@ class Delegations:
                 await reader.execute(
                     select(
                         work.c.id,
-                        work.c.state,
+                        delegation_work_state(),
                         work.c.reason,
                         executor_json,
                         AgentInstanceModel,
@@ -1633,6 +1633,36 @@ def _outstanding() -> ColumnElement[bool]:
     )
 
 
+def _ended_unknown() -> ColumnElement[bool]:
+    """The original run closed without a result. An unconfirmed receipt is still live."""
+    op = AgentOperationModel
+    return (
+        op.run_id.is_not(None)
+        & func.json_type(op.result_json, "$.pending").is_not_distinct_from("false")
+        & func.json_extract(op.result_json, "$.status").is_not_distinct_from("unknown")
+    )
+
+
+def delegation_work_state() -> ColumnElement[str]:
+    """A native approval ends with its turn, even on records left by an older Bot.
+
+    Read the original receipt without writing an answer or modifying history. A
+    different turn still in flight keeps its own request and state.
+    """
+    op = AgentOperationModel
+    runs = select(op.id).where(op.work_id == work.c.id)
+    lost = runs.where(
+        _ended_unknown(), func.json_extract(op.result_json, "$.reason") == work.c.reason
+    )
+    return case(
+        (
+            (work.c.state == "waiting_user") & ~runs.where(_outstanding()).exists() & lost.exists(),
+            "waiting_external",
+        ),
+        else_=work.c.state,
+    ).label("state")
+
+
 def _turn_out(work_id: str, besides: str | None = None) -> Select[tuple[str]]:
     return (
         select(AgentOperationModel.id)
@@ -1737,7 +1767,7 @@ async def _pending(
         .join(op, op.id == ev.operation_id)
         .join(AgentInstanceModel, AgentInstanceModel.id == op.instance_id)
         .join(device, device.id == AgentInstanceModel.device_id)
-        .where(scope, _asks_or_resolves())
+        .where(scope, _asks_or_resolves(), ~_ended_unknown())
         .order_by(ev.id)
     )
     answered = await _answered(reader, op.work_id, scope)
@@ -1934,7 +1964,7 @@ async def watch_records(reader: AsyncSession) -> list[dict[str, Any]]:
             await reader.execute(
                 select(
                     work.c.id,
-                    work.c.state,
+                    delegation_work_state(),
                     work.c.reason,
                     work.c.updated,
                     work.c.parent_work_id,
@@ -1946,22 +1976,46 @@ async def watch_records(reader: AsyncSession) -> list[dict[str, Any]]:
         ).mappings()
     )
     records: list[dict[str, Any]] = []
+    op = AgentOperationModel
+    fields = ("pending", "admitted", "status", "reason")
+    # SQLite returns the selected values as one JSON array, preserving booleans.
+    # Native text, files and command bodies never leave SQLite.
+    receipt_fields = func.json_extract(op.result_json, *(f"$.{key}" for key in fields))
     for row in rows:
         executor = json.loads(row["executor_json"])
         operations = []
-        for operation in await reader.scalars(
-            select(AgentOperationModel).where(AgentOperationModel.work_id == row["id"])
-        ):
-            receipt = json.loads(operation.result_json) if operation.result_json else None
+        current = None
+        ended_unknown = False
+        query = select(op.id, op.action, op.created_at, op.run_id, receipt_fields).where(
+            op.work_id == row["id"]
+        )
+        for identity, action, created, run, values in await reader.execute(query):
+            receipt = dict(zip(fields, json.loads(values), strict=True)) if values else {}
+            # Same order as the card, in one pass. Controls never replace a run.
+            if run is not None and (current is None or (created, identity) > current):
+                current = (created, identity)
+                ended_unknown = (
+                    receipt.get("pending") is False
+                    and receipt.get("status") == "unknown"
+                    and receipt.get("reason") == row["reason"]
+                )
             operations.append(
                 {
-                    "id": operation.id,
-                    "action": operation.action,
-                    "created": _epoch(operation.created_at),
-                    "final": receipt is not None and final_receipt(receipt),
-                    "unknown": receipt is None or receipt.get("status", "unknown") == "unknown",
+                    "id": identity,
+                    "action": action,
+                    "created": _epoch(created),
+                    "final": final_receipt(receipt),
+                    "unknown": receipt.get("status") in (None, "unknown"),
                 }
             )
+        # The record stays open to continue in its session. A new prompt or an
+        # unanswered operation on that same record still needs observation.
+        if (
+            row["state"] == "waiting_external"
+            and ended_unknown
+            and all(item["final"] for item in operations)
+        ):
+            continue
         # Newest event per operation through ``(operation_id, id)``; no event scan.
         newest = [
             await reader.scalar(

@@ -138,7 +138,23 @@ def move_work(*conditions: ColumnElement[bool] | TextClause, state: str, **value
     )
 
 
-async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
+async def queue_work(
+    session: AsyncSession, *conditions: ColumnElement[bool] | TextClause, **values: Any
+) -> None:
+    """Queue under the caller's conditions. Workers retain their own scheduler."""
+    rows = await session.execute(
+        move_work(*conditions, state="queued", **values).returning(
+            work.c.conversation_id, work.c.id.in_(select(children.c.work_id))
+        )
+    )
+    for conversation_id, worker in rows:
+        if not worker:
+            commit_hints.mark_queued(session, conversation_id)
+
+
+async def deliver_notices(
+    session: AsyncSession, notices: Sequence[dict[str, Any]], *, run_result: bool = False
+) -> None:
     """Store auxiliary notices (results, completions, progress: not business input).
 
     Only a completion treats an unread child result as one (``_business_input_clause``).
@@ -157,6 +173,8 @@ async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any
         )
     )
     await wake_unwaited(session, delivered)
+    if run_result and delivered:
+        commit_hints.mark_run_results(session, delivered)
 
 
 async def continue_lost_response(session: AsyncSession, identity: str) -> None:
@@ -205,16 +223,14 @@ async def wake_unwaited(
     """
     if not work_ids:
         return
-    await session.execute(
-        move_work(
-            work.c.id.in_(work_ids),
-            work.c.state == "waiting_external",
-            ~select(waits.c.id)
-            .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-            .exists(),
-            state="queued",
-            **({} if reason is None else {"reason": reason}),
-        )
+    await queue_work(
+        session,
+        work.c.id.in_(work_ids),
+        work.c.state == "waiting_external",
+        ~select(waits.c.id)
+        .where(waits.c.work_id == work.c.id, waits.c.status == "active")
+        .exists(),
+        **({} if reason is None else {"reason": reason}),
     )
 
 
@@ -405,11 +421,24 @@ class WorkRepository:
             return
         async with self.database.immediate_session() as session:
             notify_only(session, self.database.commit_hints.internal_commit)
-            await session.execute(
+            release = (
                 update(self._lease_table(lease))
                 .where(self._fence(lease))
                 .values(owner=None, lease_until=0)
             )
+            released = self.database.commit_hints.on_queue_released
+            if lease.work_id is not None or released is None:
+                await session.execute(release)
+                return
+            # A foreground lease may have hidden newly queued mail from the
+            # selector. Check this scope's queue in the fenced release itself.
+            queued = select(work.c.id).where(
+                work.c.conversation_id == lease.conversation_id,
+                work.c.state == "queued",
+                work.c.id.not_in(select(children.c.work_id)),
+            )
+            if await session.scalar(release.returning(queued.exists())):
+                notify_only(session, lambda: released(lease.conversation_id))
 
     async def valid(self, lease: WorkLease) -> bool:
         async with self.database.read_session() as session:
@@ -878,13 +907,11 @@ class WorkRepository:
         """
         from yuki.runtime.work_tree import ancestors
 
-        await session.execute(
-            move_work(
-                work.c.id.in_(ancestors(identity, include_self=True)),
-                work.c.state == "waiting_external",
-                work.c.reason == "work_owned_execution_pending",
-                state="queued",
-            )
+        await queue_work(
+            session,
+            work.c.id.in_(ancestors(identity, include_self=True)),
+            work.c.state == "waiting_external",
+            work.c.reason == "work_owned_execution_pending",
         )
 
     async def has_owned_execution(self, lease: WorkLease, identity: str) -> bool:
@@ -1083,6 +1110,8 @@ class WorkRepository:
         )
         if row is None:
             raise WorkConflict("work_revision_conflict")
+        if row["state"] == "queued" and lease.work_id is None:
+            commit_hints.mark_queued(session, lease.conversation_id)
         if row["state"] in {"failed", "cancelled"} and not business_arrived:
             from yuki.runtime.work_management import stop_owned_execution
 
@@ -1157,6 +1186,7 @@ class WorkRepository:
                             ),
                         }
                     ],
+                    run_result=True,
                 )
         return dict(row)
 
@@ -1589,17 +1619,15 @@ class WorkRepository:
                     ),
                     [{"work_id": work_id, "sha256": digest} for digest in blobs],
                 )
-            await session.execute(
-                move_work(
-                    work.c.id.in_(
-                        select(inputs.c.work_id).where(
-                            inputs.c.id == identity, inputs.c.ready.is_(True)
-                        )
-                    ),
-                    work.c.state.in_(("waiting_external", "waiting_user")),
-                    state="queued",
-                    reason="input_prepared",
-                )
+            await queue_work(
+                session,
+                work.c.id.in_(
+                    select(inputs.c.work_id).where(
+                        inputs.c.id == identity, inputs.c.ready.is_(True)
+                    )
+                ),
+                work.c.state.in_(("waiting_external", "waiting_user")),
+                reason="input_prepared",
             )
         return True
 
@@ -2355,14 +2383,12 @@ class WorkRepository:
                 commit_hints.mark_change(session, "delivery", conversation=changed.conversation_id)
             if changed is None or changed.work_id is None:
                 return
-            await session.execute(
-                move_work(
-                    work.c.id == changed.work_id,
-                    work.c.state == "waiting_external",
-                    work.c.reason == "work_input_preparing",
-                    state="queued",
-                    reason="input_preparation_cleared",
-                )
+            await queue_work(
+                session,
+                work.c.id == changed.work_id,
+                work.c.state == "waiting_external",
+                work.c.reason == "work_input_preparing",
+                reason="input_preparation_cleared",
             )
 
     async def prepare_effect(

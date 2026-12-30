@@ -26,7 +26,7 @@ from yuki.runtime.work_moves import current_move
 from yuki.runtime.work_query_schema import OPEN_WORK, question_root, user_request_root
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import part_of
-from yuki.runtime.work_repository import WorkConflict, encode_json, move_work
+from yuki.runtime.work_repository import WorkConflict, encode_json, move_work, queue_work
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
 from yuki.runtime.work_source import takes_messages
 from yuki.runtime.work_wait_schema import waits
@@ -570,13 +570,11 @@ async def _wake(writer: AsyncSession, plan: ReplyPlan, *, explicit: bool) -> Non
     if plan.state in {"waiting_user", "waiting_external"} or (
         explicit and plan.state == "suspended"
     ):
-        await writer.execute(
-            move_work(
-                work.c.id == plan.target,
-                state="queued",
-                reason="input_prepared",
-                checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            )
+        await queue_work(
+            writer,
+            work.c.id == plan.target,
+            reason="input_prepared",
+            checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
         )
 
 

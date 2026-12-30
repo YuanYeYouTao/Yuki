@@ -40,7 +40,7 @@ from yuki.identity.person_identity import (
     same_person_condition,
     same_person_id,
 )
-from yuki.persistence.commit_hints import scope_commit
+from yuki.persistence.commit_hints import mark_run_results, scope_commit
 from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.db_models import PluginBackgroundTargetGrantModel
 from yuki.plugin_host.notification_entry import (
@@ -56,7 +56,7 @@ from yuki.runtime.work_repository import (
     WorkLease,
     WorkRepository,
     encode_json,
-    move_work,
+    queue_work,
     wake_unwaited,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
@@ -658,14 +658,12 @@ class WorkWaitRepository:
             .where(waits.c.work_id == work_id, waits.c.status == "active")
             .values(status="cancelled", updated=time.time())
         )
-        await session.execute(
-            move_work(
-                work.c.id == work_id,
-                work.c.state == "waiting_user",
-                state="queued",
-                reason="external_agent_requires_action",
-                checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            )
+        await queue_work(
+            session,
+            work.c.id == work_id,
+            work.c.state == "waiting_user",
+            reason="external_agent_requires_action",
+            checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
         )
 
     async def signal_external_action(
@@ -820,13 +818,11 @@ class WorkWaitRepository:
                 .returning(inputs.c.id)
             )
         ).first()
-        await session.execute(
-            move_work(
-                work.c.id == binding["work_id"],
-                work.c.state.in_(("waiting_external", "waiting_user")),
-                state="queued",
-                reason="wait_signal_arrived",
-            )
+        await queue_work(
+            session,
+            work.c.id == binding["work_id"],
+            work.c.state.in_(("waiting_external", "waiting_user")),
+            reason="wait_signal_arrived",
         )
         return int(entry[0]) if entry else None
 
@@ -1131,7 +1127,19 @@ class WorkWaitRepository:
         return WorkInputMatch(matched, "wait") if matched is not None else None
 
     @staticmethod
-    def _due_query(status: str = "active") -> Any:
+    def _due_query(status: str = "active", *, work_ids: set[str] | None = None) -> Any:
+        predicate = waits.c.status == status
+        if work_ids is not None:
+            # An IN list plus time ordering can make SQLite walk every active
+            # wait. Seek the unique active binding of each notified owner first.
+            owners = func.json_each(encode_json(list(work_ids))).table_valued("value")
+            active = (
+                select(waits.c.id)
+                .where(predicate, waits.c.work_id == owners.c.value)
+                .correlate(owners)
+                .scalar_subquery()
+            )
+            predicate = waits.c.id.in_(select(active).select_from(owners))
         return (
             select(
                 waits.c.id,
@@ -1161,7 +1169,7 @@ class WorkWaitRepository:
                     CanonicalConversationModel.id == waits.c.conversation_id,
                 ).outerjoin(work, work.c.id == waits.c.work_id)
             )
-            .where(waits.c.status == status)
+            .where(predicate)
         )
 
     @staticmethod
@@ -1327,7 +1335,7 @@ class WorkWaitRepository:
             return
         conditions = func.json_each(waits.c.conditions_json).table_valued("value")
         rows = await session.execute(
-            select(waits.c.id, waits.c.conditions_json)
+            select(waits.c.id, waits.c.work_id, waits.c.conditions_json)
             .select_from(waits)
             .join(conditions, true())
             .where(
@@ -1340,7 +1348,8 @@ class WorkWaitRepository:
             )
             .distinct()
         )
-        for identity, encoded in rows.all():
+        for identity, owner, encoded in rows.all():
+            mark_run_results(session, {owner})
             decoded = json.loads(encoded)
             for condition in decoded:
                 if (
@@ -1517,7 +1526,11 @@ class WorkWaitRepository:
                 return False
         return True
 
-    async def deliver_due(self, now: float | None = None) -> int:  # noqa: C901, PLR0912
+    PAGE_SIZE = 128
+
+    async def deliver_due(  # noqa: C901, PLR0912
+        self, now: float | None = None, *, work_ids: set[str] | None = None
+    ) -> int:
         """Prepare conditions and completion bodies, then prove their actual source rows."""
         from copy import deepcopy
 
@@ -1529,8 +1542,12 @@ class WorkWaitRepository:
         selected_next: dict[tuple[str, str], dict[str, Any]] = {}
         cursor: tuple[float, str] | None = None
         async with self.repository.database.read_session() as reader:
-            while len(prepared) < 128:
-                query = self._due_query().order_by(waits.c.created, waits.c.id).limit(128)
+            while len(prepared) < self.PAGE_SIZE:
+                query = (
+                    self._due_query(work_ids=work_ids)
+                    .order_by(waits.c.created, waits.c.id)
+                    .limit(self.PAGE_SIZE)
+                )
                 if cursor is not None:
                     query = query.where(tuple_(waits.c.created, waits.c.id) > cursor)
                 rows = (await reader.execute(query)).mappings().all()
@@ -1562,10 +1579,10 @@ class WorkWaitRepository:
                         for key, fact in following.items():
                             if key[0] == binding["work_id"]:
                                 selected_next[key] = selected_states[key] = fact
-                        if len(prepared) == 128:
+                        if len(prepared) == self.PAGE_SIZE:
                             break
                 cursor = rows[-1]["created"], rows[-1]["id"]
-                if len(rows) < 128:
+                if len(rows) < self.PAGE_SIZE:
                     break
             if not prepared:
                 return 0
@@ -1581,7 +1598,7 @@ class WorkWaitRepository:
             rows = (
                 (
                     await writer.execute(
-                        self._due_query()
+                        self._due_query(work_ids={item["work_id"] for item in prepared.values()})
                         .where(waits.c.id.in_(tuple(prepared)))
                         .order_by(waits.c.created, waits.c.id)
                     )
