@@ -127,12 +127,19 @@ async def test_self_schedule_memory_uses_original_execution_receipt_and_remains_
     )
     if accept_work:
         calls.append(("manage_task", {"action": "finish", "result": "已保存真实记忆"}))
+    call_ids = tuple(f"scheduled-memory-{i}" for i in range(len(calls)))
     responses = {}
 
     def respond(request):
         index = len(case.provider.requests) - 1
         if index:
-            result = json.loads(request.messages[-1].content)
+            # Work admission can append runtime context after the tool result.
+            (reply,) = (
+                message
+                for message in request.messages
+                if message.role == "tool" and message.tool_call_id == call_ids[index - 1]
+            )
+            result = json.loads(reply.content)
             previous = calls[index - 1][0]
             responses[previous] = result
             assert result.get("ok", True), result
@@ -144,9 +151,7 @@ async def test_self_schedule_memory_uses_original_execution_receipt_and_remains_
         return ChatResponse(
             "",
             0,
-            tool_calls=(
-                ToolCall(f"scheduled-memory-{index}", ToolFunction(name, json.dumps(arguments))),
-            ),
+            tool_calls=(ToolCall(call_ids[index], ToolFunction(name, json.dumps(arguments))),),
         )
 
     case.provider._responder = respond
