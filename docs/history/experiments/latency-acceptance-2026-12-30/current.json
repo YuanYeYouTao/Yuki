@@ -1,0 +1,33 @@
+{
+  "confirmed_search_ms": [
+    {
+      "first": 25453.829,
+      "first_diagnostic": 25457.39,
+      "last": 27461.426,
+      "main": 3,
+      "processing": 43.95,
+      "turn_start": 147.817,
+      "first_dispatch": 169.094,
+      "a": [
+        90.22,
+        27.675,
+        33.77
+      ],
+      "b": [
+        78.802,
+        63.361
+      ],
+      "total": 293.828,
+      "physical_to_logical": [
+        1.489,
+        0.588,
+        0.928
+      ],
+      "first_a_split": [
+        77.128,
+        13.092
+      ]
+    }
+  ],
+  "omissions": {}
+}

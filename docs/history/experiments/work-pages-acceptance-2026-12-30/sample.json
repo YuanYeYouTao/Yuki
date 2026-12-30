@@ -1,0 +1,931 @@
+{
+  "sqlite": "3.53.1",
+  "plans": [
+    [
+      "SEARCH client_parent USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SEARCH runtime_work USING COVERING INDEX ix_runtime_work_parent (parent_work_id=?)",
+      "SEARCH runtime_work USING INDEX ix_runtime_work_query_state_updated (state=?)",
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SEARCH runtime_work_budgets USING INDEX sqlite_autoindex_runtime_work_budgets_1 (root_id=?)",
+      "SEARCH runtime_work_effects USING INDEX ix_runtime_effects_work_run_id (work_id=?)",
+      "SEARCH runtime_work_inputs USING INDEX ix_work_inputs_work_id (work_id=?)",
+      "SEARCH runtime_work_moves USING INDEX sqlite_autoindex_runtime_work_moves_1 (id=?)"
+    ],
+    [
+      "SEARCH client_parent USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SEARCH runtime_work USING COVERING INDEX ix_runtime_work_parent (parent_work_id=?)",
+      "SEARCH runtime_work USING INDEX ix_runtime_work_query_state_updated (state=? AND (updated,id)<(?,?))",
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SEARCH runtime_work_budgets USING INDEX sqlite_autoindex_runtime_work_budgets_1 (root_id=?)",
+      "SEARCH runtime_work_effects USING INDEX ix_runtime_effects_work_run_id (work_id=?)",
+      "SEARCH runtime_work_inputs USING INDEX ix_work_inputs_work_id (work_id=?)",
+      "SEARCH runtime_work_moves USING INDEX sqlite_autoindex_runtime_work_moves_1 (id=?)"
+    ],
+    [
+      "SCAN runtime_work USING INDEX ix_runtime_work_query_updated",
+      "SEARCH client_parent USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SEARCH runtime_work USING COVERING INDEX ix_runtime_work_parent (parent_work_id=?)",
+      "SEARCH runtime_work USING COVERING INDEX ix_runtime_work_query_state_updated (state=?)",
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SEARCH runtime_work_budgets USING INDEX sqlite_autoindex_runtime_work_budgets_1 (root_id=?)",
+      "SEARCH runtime_work_effects USING INDEX ix_runtime_effects_work_run_id (work_id=?)",
+      "SEARCH runtime_work_inputs USING INDEX ix_work_inputs_work_id (work_id=?)",
+      "SEARCH runtime_work_moves USING INDEX sqlite_autoindex_runtime_work_moves_1 (id=?)"
+    ]
+  ],
+  "pages": [
+    {
+      "tied": false,
+      "stage": "dense",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 6.97,
+      "max_ms": 15.6,
+      "all_vm": 8548,
+      "plan": 0,
+      "page_vm": 5833
+    },
+    {
+      "tied": false,
+      "stage": "dense",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 6.79,
+      "max_ms": 7.6,
+      "all_vm": 8773,
+      "plan": 1,
+      "page_vm": 6058
+    },
+    {
+      "tied": false,
+      "stage": "dense",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.18,
+      "max_ms": 7.44,
+      "all_vm": 10732,
+      "plan": 0,
+      "page_vm": 6517
+    },
+    {
+      "tied": false,
+      "stage": "dense",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.15,
+      "max_ms": 7.58,
+      "all_vm": 11017,
+      "plan": 1,
+      "page_vm": 6802
+    },
+    {
+      "tied": false,
+      "stage": "older",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.05,
+      "max_ms": 8.49,
+      "all_vm": 8548,
+      "plan": 0,
+      "page_vm": 5833
+    },
+    {
+      "tied": false,
+      "stage": "older",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 6.84,
+      "max_ms": 7.51,
+      "all_vm": 8773,
+      "plan": 1,
+      "page_vm": 6058
+    },
+    {
+      "tied": false,
+      "stage": "older",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 8.78,
+      "max_ms": 9.77,
+      "all_vm": 10732,
+      "plan": 0,
+      "page_vm": 6517
+    },
+    {
+      "tied": false,
+      "stage": "older",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.02,
+      "max_ms": 7.79,
+      "all_vm": 11017,
+      "plan": 1,
+      "page_vm": 6802
+    },
+    {
+      "tied": false,
+      "stage": "one",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.52,
+      "max_ms": 7.92,
+      "all_vm": 9151,
+      "plan": 0,
+      "page_vm": 6436
+    },
+    {
+      "tied": false,
+      "stage": "one",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.26,
+      "max_ms": 7.46,
+      "all_vm": 9451,
+      "plan": 1,
+      "page_vm": 6736
+    },
+    {
+      "tied": false,
+      "stage": "one",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.47,
+      "max_ms": 7.95,
+      "all_vm": 11683,
+      "plan": 0,
+      "page_vm": 7468
+    },
+    {
+      "tied": false,
+      "stage": "one",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 8.5,
+      "max_ms": 9.93,
+      "all_vm": 12103,
+      "plan": 1,
+      "page_vm": 7888
+    },
+    {
+      "tied": false,
+      "stage": "sixteen",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.23,
+      "max_ms": 7.72,
+      "all_vm": 15676,
+      "plan": 0,
+      "page_vm": 12961
+    },
+    {
+      "tied": false,
+      "stage": "sixteen",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.55,
+      "max_ms": 7.57,
+      "all_vm": 17101,
+      "plan": 1,
+      "page_vm": 14386
+    },
+    {
+      "tied": false,
+      "stage": "sixteen",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.62,
+      "max_ms": 7.79,
+      "all_vm": 23428,
+      "plan": 0,
+      "page_vm": 19213
+    },
+    {
+      "tied": false,
+      "stage": "sixteen",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.68,
+      "max_ms": 8.0,
+      "all_vm": 25873,
+      "plan": 1,
+      "page_vm": 21658
+    },
+    {
+      "tied": false,
+      "stage": "newer",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 9.93,
+      "max_ms": 13.57,
+      "all_vm": 27276,
+      "plan": 0,
+      "page_vm": 24561
+    },
+    {
+      "tied": false,
+      "stage": "newer",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 8.89,
+      "max_ms": 11.66,
+      "all_vm": 17101,
+      "plan": 1,
+      "page_vm": 14386
+    },
+    {
+      "tied": false,
+      "stage": "newer",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 8.01,
+      "max_ms": 8.73,
+      "all_vm": 35028,
+      "plan": 0,
+      "page_vm": 30813
+    },
+    {
+      "tied": false,
+      "stage": "newer",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.24,
+      "max_ms": 7.38,
+      "all_vm": 25873,
+      "plan": 1,
+      "page_vm": 21658
+    },
+    {
+      "tied": true,
+      "stage": "dense",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.71,
+      "max_ms": 14.7,
+      "all_vm": 8532,
+      "plan": 0,
+      "page_vm": 5833
+    },
+    {
+      "tied": true,
+      "stage": "dense",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.46,
+      "max_ms": 45.3,
+      "all_vm": 8802,
+      "plan": 1,
+      "page_vm": 6103
+    },
+    {
+      "tied": true,
+      "stage": "dense",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.25,
+      "max_ms": 7.71,
+      "all_vm": 10716,
+      "plan": 0,
+      "page_vm": 6517
+    },
+    {
+      "tied": true,
+      "stage": "dense",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.45,
+      "max_ms": 7.49,
+      "all_vm": 11082,
+      "plan": 1,
+      "page_vm": 6883
+    },
+    {
+      "tied": true,
+      "stage": "older",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.33,
+      "max_ms": 7.64,
+      "all_vm": 8532,
+      "plan": 0,
+      "page_vm": 5833
+    },
+    {
+      "tied": true,
+      "stage": "older",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 6.93,
+      "max_ms": 7.59,
+      "all_vm": 8802,
+      "plan": 1,
+      "page_vm": 6103
+    },
+    {
+      "tied": true,
+      "stage": "older",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.48,
+      "max_ms": 9.49,
+      "all_vm": 10716,
+      "plan": 0,
+      "page_vm": 6517
+    },
+    {
+      "tied": true,
+      "stage": "older",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.68,
+      "max_ms": 7.77,
+      "all_vm": 11082,
+      "plan": 1,
+      "page_vm": 6883
+    },
+    {
+      "tied": true,
+      "stage": "one",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 8.23,
+      "max_ms": 9.94,
+      "all_vm": 9135,
+      "plan": 0,
+      "page_vm": 6436
+    },
+    {
+      "tied": true,
+      "stage": "one",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 6.66,
+      "max_ms": 7.08,
+      "all_vm": 9525,
+      "plan": 1,
+      "page_vm": 6826
+    },
+    {
+      "tied": true,
+      "stage": "one",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.22,
+      "max_ms": 7.59,
+      "all_vm": 11667,
+      "plan": 0,
+      "page_vm": 7468
+    },
+    {
+      "tied": true,
+      "stage": "one",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.67,
+      "max_ms": 8.62,
+      "all_vm": 12249,
+      "plan": 1,
+      "page_vm": 8050
+    },
+    {
+      "tied": true,
+      "stage": "sixteen",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.38,
+      "max_ms": 8.04,
+      "all_vm": 15660,
+      "plan": 0,
+      "page_vm": 12961
+    },
+    {
+      "tied": true,
+      "stage": "sixteen",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.11,
+      "max_ms": 7.69,
+      "all_vm": 17850,
+      "plan": 1,
+      "page_vm": 15151
+    },
+    {
+      "tied": true,
+      "stage": "sixteen",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.01,
+      "max_ms": 7.63,
+      "all_vm": 23412,
+      "plan": 0,
+      "page_vm": 19213
+    },
+    {
+      "tied": true,
+      "stage": "sixteen",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 9.89,
+      "max_ms": 12.55,
+      "all_vm": 27234,
+      "plan": 1,
+      "page_vm": 23035
+    },
+    {
+      "tied": true,
+      "stage": "newer",
+      "limit": 12,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 7.34,
+      "max_ms": 12.04,
+      "all_vm": 27260,
+      "plan": 0,
+      "page_vm": 24561
+    },
+    {
+      "tied": true,
+      "stage": "newer",
+      "limit": 12,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 11405,
+      "median_ms": 6.95,
+      "max_ms": 7.53,
+      "all_vm": 17850,
+      "plan": 1,
+      "page_vm": 15151
+    },
+    {
+      "tied": true,
+      "stage": "newer",
+      "limit": 24,
+      "offset": 0,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.68,
+      "max_ms": 8.14,
+      "all_vm": 35012,
+      "plan": 0,
+      "page_vm": 30813
+    },
+    {
+      "tied": true,
+      "stage": "newer",
+      "limit": 24,
+      "offset": 192,
+      "reads": 18,
+      "bytes": 22733,
+      "median_ms": 7.42,
+      "max_ms": 7.8,
+      "all_vm": 27234,
+      "plan": 1,
+      "page_vm": 23035
+    }
+  ],
+  "delegations": [
+    {
+      "scope": "app",
+      "threads": 0,
+      "cards": 1,
+      "reads": 26,
+      "bytes": 1807,
+      "median_ms": 9.71,
+      "max_ms": 20.67,
+      "all_vm": 7676,
+      "plan": 2
+    },
+    {
+      "scope": "app",
+      "threads": 48,
+      "cards": 1,
+      "reads": 26,
+      "bytes": 1807,
+      "median_ms": 9.49,
+      "max_ms": 10.98,
+      "all_vm": 8492,
+      "plan": 2
+    },
+    {
+      "scope": "app",
+      "threads": 480,
+      "cards": 1,
+      "reads": 26,
+      "bytes": 1807,
+      "median_ms": 9.16,
+      "max_ms": 10.05,
+      "all_vm": 15836,
+      "plan": 2
+    },
+    {
+      "scope": "app",
+      "threads": 0,
+      "cards": 5,
+      "reads": 26,
+      "bytes": 8752,
+      "median_ms": 10.4,
+      "max_ms": 18.66,
+      "all_vm": 11915,
+      "plan": 2
+    },
+    {
+      "scope": "app",
+      "threads": 48,
+      "cards": 5,
+      "reads": 26,
+      "bytes": 8752,
+      "median_ms": 9.21,
+      "max_ms": 11.05,
+      "all_vm": 12731,
+      "plan": 2
+    },
+    {
+      "scope": "app",
+      "threads": 480,
+      "cards": 5,
+      "reads": 26,
+      "bytes": 8752,
+      "median_ms": 10.17,
+      "max_ms": 13.92,
+      "all_vm": 20075,
+      "plan": 2
+    },
+    {
+      "scope": "acp",
+      "threads": 0,
+      "cards": 5,
+      "reads": 26,
+      "bytes": 8757,
+      "median_ms": 9.17,
+      "max_ms": 18.32,
+      "all_vm": 11915,
+      "plan": 2
+    },
+    {
+      "scope": "acp",
+      "threads": 48,
+      "cards": 5,
+      "reads": 26,
+      "bytes": 8757,
+      "median_ms": 9.83,
+      "max_ms": 10.47,
+      "all_vm": 11917,
+      "plan": 2
+    },
+    {
+      "scope": "acp",
+      "threads": 480,
+      "cards": 5,
+      "reads": 26,
+      "bytes": 8757,
+      "median_ms": 9.49,
+      "max_ms": 58.48,
+      "all_vm": 11917,
+      "plan": 2
+    }
+  ],
+  "variable_reads": {
+    "app-1": [
+      {
+        "steps": [
+          208,
+          688,
+          5008
+        ],
+        "rows": [
+          1,
+          1,
+          1
+        ],
+        "plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "SCALAR SUBQUERY 5",
+          "SEARCH account_assignments USING INDEX ix_account_assignments_person (person_id=?)",
+          "CORRELATED SCALAR SUBQUERY 4",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX ix_conversations_identity_binding (identity_binding_id=?)",
+          "REUSE SUBQUERY 5",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ],
+        "trial_steps": [
+          218,
+          218,
+          218
+        ],
+        "trial_plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "SCALAR SUBQUERY 5",
+          "SEARCH account_assignments USING INDEX ix_account_assignments_person (person_id=?)",
+          "CORRELATED SCALAR SUBQUERY 4",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX trial_main (identity_binding_id=?)",
+          "REUSE SUBQUERY 5",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ]
+      },
+      {
+        "steps": [
+          128,
+          464,
+          3488
+        ],
+        "rows": [
+          1,
+          1,
+          1
+        ],
+        "plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX ix_conversations_identity_binding (identity_binding_id=?)",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ],
+        "trial_steps": [
+          136,
+          136,
+          136
+        ],
+        "trial_plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX trial_main (identity_binding_id=?)",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ]
+      }
+    ],
+    "app-5": [
+      {
+        "steps": [
+          208,
+          688,
+          5008
+        ],
+        "rows": [
+          1,
+          1,
+          1
+        ],
+        "plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "SCALAR SUBQUERY 5",
+          "SEARCH account_assignments USING INDEX ix_account_assignments_person (person_id=?)",
+          "CORRELATED SCALAR SUBQUERY 4",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX ix_conversations_identity_binding (identity_binding_id=?)",
+          "REUSE SUBQUERY 5",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ],
+        "trial_steps": [
+          218,
+          218,
+          218
+        ],
+        "trial_plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "SCALAR SUBQUERY 5",
+          "SEARCH account_assignments USING INDEX ix_account_assignments_person (person_id=?)",
+          "CORRELATED SCALAR SUBQUERY 4",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX trial_main (identity_binding_id=?)",
+          "REUSE SUBQUERY 5",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ]
+      },
+      {
+        "steps": [
+          128,
+          464,
+          3488
+        ],
+        "rows": [
+          1,
+          1,
+          1
+        ],
+        "plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX ix_conversations_identity_binding (identity_binding_id=?)",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ],
+        "trial_steps": [
+          136,
+          136,
+          136
+        ],
+        "trial_plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX trial_main (identity_binding_id=?)",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ]
+      }
+    ],
+    "acp-5": [
+      {
+        "steps": [
+          208,
+          209,
+          209
+        ],
+        "rows": [
+          1,
+          1,
+          1
+        ],
+        "plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "SCALAR SUBQUERY 5",
+          "SEARCH account_assignments USING INDEX ix_account_assignments_person (person_id=?)",
+          "CORRELATED SCALAR SUBQUERY 4",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX ix_conversations_identity_binding (identity_binding_id=?)",
+          "REUSE SUBQUERY 5",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ],
+        "trial_steps": [
+          218,
+          218,
+          218
+        ],
+        "trial_plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "SCALAR SUBQUERY 5",
+          "SEARCH account_assignments USING INDEX ix_account_assignments_person (person_id=?)",
+          "CORRELATED SCALAR SUBQUERY 4",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX trial_main (identity_binding_id=?)",
+          "REUSE SUBQUERY 5",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ]
+      },
+      {
+        "steps": [
+          128,
+          129,
+          129
+        ],
+        "rows": [
+          1,
+          1,
+          1
+        ],
+        "plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX ix_conversations_identity_binding (identity_binding_id=?)",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ],
+        "trial_steps": [
+          136,
+          136,
+          136
+        ],
+        "trial_plan": [
+          "SEARCH account_assignments USING INDEX sqlite_autoindex_account_assignments_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)",
+          "CORRELATED SCALAR SUBQUERY 3",
+          "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+          "SEARCH canonical_conversations USING INDEX trial_main (identity_binding_id=?)",
+          "SEARCH account_assignments_1 USING INDEX sqlite_autoindex_account_assignments_1 (id=?) LEFT-JOIN",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (id=?)"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+scenario,case,main,rest,union_ms,confirmation_ms,fixture_reply
+single-2,release,3,1,62.067,227.411,fixture-release
+single-2,docs,3,1,62.063,173.269,fixture-docs
+single-2,paper,3,1,62.047,133.07,fixture-paper
+single-2,community,3,1,62.042,133.542,fixture-community
+single-2,zh,3,1,62.051,148.109,fixture-zh
+single-2,recent,3,1,62.072,136.351,fixture-recent
+dependent-2,release,4,2,123.727,280.32,fixture-body-3.14.0
+dependent-2,docs,4,2,123.273,233.585,fixture-body-TaskGroup
+dependent-2,paper,4,2,122.508,215.063,fixture-body-Vaswani
+dependent-2,community,4,2,122.113,213.132,fixture-body-git reset
+dependent-2,zh,4,2,124.143,217.762,fixture-body-TaskGroup
+dependent-2,recent,4,2,124.127,216.819,fixture-body-2026
+pair-1,release,3,2,123.383,237.778,fixture-release fixture-docs
+pair-1,docs,3,2,124.083,208.725,fixture-docs fixture-paper
+pair-1,paper,3,2,121.579,202.799,fixture-paper fixture-community
+pair-1,community,3,2,124.089,205.562,fixture-community fixture-zh
+pair-1,zh,3,2,124.095,203.848,fixture-zh fixture-recent
+pair-1,recent,3,2,124.092,259.438,fixture-recent fixture-release
+pair-2,release,3,2,62.407,186.227,fixture-release fixture-docs
+pair-2,docs,3,2,61.091,139.684,fixture-docs fixture-paper
+pair-2,paper,3,2,62.491,137.487,fixture-paper fixture-community
+pair-2,community,3,2,60.446,140.265,fixture-community fixture-zh
+pair-2,zh,3,2,62.279,138.868,fixture-zh fixture-recent
+pair-2,recent,3,2,62.352,139.019,fixture-recent fixture-release

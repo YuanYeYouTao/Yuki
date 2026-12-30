@@ -15,6 +15,7 @@
 
 ## 2026-12
 
+- [12-30 多轮衔接与响应速度总验收 · #984、#985](2026-12/latency-acceptance.md)
 - [12-30 模型连接复用与订阅续期](2026-12/model-idle-reuse.md)
 - [12-30 从首条确认到客户端显示](2026-12/turn-critical-path.md) · [等待登记](2026-12/decision-latency.md) · [协议清单](2026-12/checkpoint-cost.md) · [搜索与分页](2026-12/search-critical-path.md) · [客户端回放与真人入口计时](experiments/turn-critical-path-2026-12-30/)
 

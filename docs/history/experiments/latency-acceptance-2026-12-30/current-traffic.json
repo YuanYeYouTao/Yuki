@@ -1,0 +1,111 @@
+{
+  "counts": {
+    "cancelled_without_confirmation": 3,
+    "ended_confirmed": 19,
+    "no_send_without_confirmation": 4,
+    "other_attempts": 25,
+    "other_bridge": 0,
+    "other_calls": 0,
+    "other_incomplete": 1,
+    "other_main": 24,
+    "other_repeat": 1,
+    "other_tool_no_phase": 0,
+    "receipts": 25,
+    "search_attempts": 4,
+    "search_bridge": 1,
+    "search_calls": 1,
+    "search_main": 3,
+    "search_repeat": 0,
+    "search_tool_no_phase": 0,
+    "turns": 26,
+    "unconfirmed_search_calls": 0
+  },
+  "summary": {
+    "other": {
+      "covered_pct": {
+        "n": 17,
+        "p50": 80.711,
+        "p95": 93.792
+      },
+      "first_s": {
+        "n": 18,
+        "p50": 5.136,
+        "p95": 19.733
+      },
+      "last_s": {
+        "n": 18,
+        "p50": 5.942,
+        "p95": 22.044
+      },
+      "main_s": {
+        "n": 17,
+        "p50": 3.996,
+        "p95": 18.508
+      },
+      "outside_s": {
+        "n": 17,
+        "p50": 0.994,
+        "p95": 1.765
+      }
+    },
+    "search": {
+      "bridge_s": {
+        "n": 1,
+        "p50": 7.812,
+        "p95": 7.812
+      },
+      "covered_pct": {
+        "n": 1,
+        "p50": 82.235,
+        "p95": 82.235
+      },
+      "first_s": {
+        "n": 1,
+        "p50": 25.454,
+        "p95": 25.454
+      },
+      "last_s": {
+        "n": 1,
+        "p50": 27.461,
+        "p95": 27.461
+      },
+      "main_s": {
+        "n": 1,
+        "p50": 13.12,
+        "p95": 13.12
+      },
+      "outside_s": {
+        "n": 1,
+        "p50": 4.522,
+        "p95": 4.522
+      }
+    },
+    "single_send": {
+      "covered_pct": {
+        "n": 14,
+        "p50": 79.811,
+        "p95": 92.348
+      },
+      "first_s": {
+        "n": 14,
+        "p50": 4.623,
+        "p95": 9.736
+      },
+      "last_s": {
+        "n": 14,
+        "p50": 4.785,
+        "p95": 12.134
+      },
+      "main_s": {
+        "n": 14,
+        "p50": 3.633,
+        "p95": 8.991
+      },
+      "outside_s": {
+        "n": 14,
+        "p50": 0.91,
+        "p95": 1.765
+      }
+    }
+  }
+}
