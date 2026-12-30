@@ -64,6 +64,9 @@ Added for the false reports of December 2026 (5 of 5 followed a subtask archive 
 F30 the protocol objects a tree releases when it is archived, 7 days after its root
     closed, are told as storage nobody reclaims; an issue still open from before the
     upgrade is told, or stays open forever.
+F31 a settled turn kept for continuation is reported as orphaned after restart, or
+    its receipt hides a record still waiting for execution, including a later refusal
+    on the same delegation where the Work still carries the old reason.
 """
 
 from __future__ import annotations
@@ -421,6 +424,7 @@ async def _delegation(
     receipt: dict[str, Any] | None,
     request: bool = False,
     age: float = 0.0,
+    run_id: str | None = None,
 ) -> dict[str, str]:
     """One delegation record with one operation, written as its tables hold it."""
     now = time.time() - age
@@ -477,6 +481,7 @@ async def _delegation(
                 session_id=None,
                 actor_person_id=scene.env.person,
                 work_id=record,
+                run_id=run_id,
                 source_json="{}",
                 action="prompt",
                 payload_hash="0" * 64,
@@ -692,6 +697,69 @@ async def test_delegation_stuck_shapes_are_detected(database, tmp_path):
     assert len(scene.sends()) == 1
     _secret_free(_runtime_context(scene.notice_requests[0]))
     RESULTS["S2_delegation_shapes"] = sorted(keys)
+
+
+async def test_watchdog_retires_a_stale_orphan_issue_for_a_broken_turn(database, tmp_path):
+    """F31. Same final receipt, different record facts. Only one is kept for continuation."""
+    scene = await _scene(database, tmp_path)
+    reason = "native_prompt_result_unknown"
+    receipt = {"status": "unknown", "reason": reason, "pending": False}
+    lost, orphan, retried = [
+        await _delegation(
+            scene,
+            state="waiting_external",
+            reason=current,
+            receipt=receipt,
+            age=WINDOW + 60,
+            run_id=str(uuid.uuid4()),
+        )
+        for current in (reason, "native_executor", reason)
+    ]
+    old = f"delegation_orphaned:{lost['record']}"
+    real = f"delegation_orphaned:{orphan['record']}"
+    later = f"delegation_orphaned:{retried['record']}"
+    async with database.immediate_session() as writer:
+        original = await writer.get(AgentOperationModel, retried["operation"])
+        writer.add(
+            AgentOperationModel(
+                id=f"prompt:{uuid.uuid4()}",
+                instance_id=original.instance_id,
+                actor_person_id=scene.env.person,
+                work_id=retried["record"],
+                run_id=str(uuid.uuid4()),
+                source_json="{}",
+                action="prompt",
+                payload_hash="1" * 64,
+                command_json="{}",
+                result_json=json.dumps({"status": "failed", "admitted": False}),
+                created_at=datetime.fromtimestamp(time.time() - WINDOW - 30, UTC),
+            )
+        )
+        await writer.execute(
+            watchdog_issues.insert().values(
+                person_id=scene.env.person, issue_key=old, opened=time.time(), facts_json="{}"
+            )
+        )
+    scene.restart()
+    await scene.tick()
+    before = {row["issue_key"] for row in await scene.rows(watchdog_issues)}
+    await scene.tick(WINDOW)
+    after = {row["issue_key"] for row in await scene.rows(watchdog_issues)}
+    facts = {
+        "old_issue_in_grace_period": old in before,
+        "old_issue_cleared": old not in after,
+        "real_orphan_still_open": real in after,
+        "later_orphan_still_open": later in after,
+        "reports": [real in text and later in text and old not in text for text in scene.sends()],
+    }
+    RESULTS["S2_broken_turn"] = facts
+    assert facts == {
+        "old_issue_in_grace_period": True,
+        "old_issue_cleared": True,
+        "real_orphan_still_open": True,
+        "later_orphan_still_open": True,
+        "reports": [True],
+    }
 
 
 # --------------------------------------------------------------------------- S3 F3

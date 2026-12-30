@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -31,6 +31,23 @@ ResumeWork = Callable[[dict[str, Any]], Awaitable[str | None]]
 _MAX_IN_FLIGHT = 8
 
 
+async def _ticks(ready: asyncio.Event) -> AsyncIterator[bool]:
+    """Event passes never push back the next periodic maintenance or clock pass."""
+    loop = asyncio.get_running_loop()
+    deadline = 0.0
+    while True:
+        ready.clear()
+        periodic = loop.time() >= deadline
+        yield periodic
+        if periodic:
+            deadline = loop.time() + 2
+        try:
+            async with asyncio.timeout_at(deadline):
+                await ready.wait()
+        except TimeoutError:
+            pass
+
+
 class WorkScheduler:
     def __init__(
         self,
@@ -44,6 +61,9 @@ class WorkScheduler:
         # One task per conversation scope; it resumes that scope's selected items in order.
         self._in_flight: dict[str, asyncio.Task[None]] = {}
         self._selection_ready = asyncio.Event()
+        self._selection_deferred = False
+        self._results_ready = asyncio.Event()
+        self._result_owners: set[str] = set()
         self._selection_cursor: str | None = None
         # A scope that just skipped its oldest runnable root gives it the
         # next slot. Like the cursor, this only affects order, never eligibility.
@@ -94,12 +114,16 @@ class WorkScheduler:
 
             await self._waits.repair_revoked_waits()
             await self.repository.repair_abandoned_inputs(PROCESS_ID)
+            self.repository.database.commit_hints.on_work_ready = self._work_ready
+            self.repository.database.commit_hints.on_queue_released = self._queue_released
             self._worker = asyncio.create_task(self._loop(), name="runtime-work-scheduler")
 
     async def close(self) -> None:
         self._accepting = False
         task, self._worker = self._worker, None
         if task is not None:
+            self.repository.database.commit_hints.on_work_ready = None
+            self.repository.database.commit_hints.on_queue_released = None
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         active = tuple(self._in_flight.values())
@@ -191,6 +215,19 @@ class WorkScheduler:
             finally:
                 self._selection_worker = self._wait_worker = None
 
+    def _work_ready(self, queued_scopes: set[str], result_owners: set[str]) -> None:
+        for conversation_id in queued_scopes:
+            self.wake_after_yield(conversation_id)
+        if result_owners:
+            self._result_owners.update(result_owners)
+            self._results_ready.set()
+
+    def _queue_released(self, conversation_id: str) -> None:
+        # A scheduler-owned slot already wakes on real changes. Its release
+        # alone must not spin on a head that never advanced.
+        if conversation_id not in self._in_flight:
+            self._selection_ready.set()
+
     def wake_after_yield(self, conversation_id: str) -> None:
         """Select again after the old lease and its in-flight slot are both free."""
         current = self._in_flight.get(conversation_id)
@@ -200,27 +237,33 @@ class WorkScheduler:
             current.add_done_callback(lambda _: self._selection_ready.set())
 
     async def _selection_loop(self) -> None:
-        while True:
+        async for periodic in _ticks(self._selection_ready):
             try:
-                await self.dispatch_once()
+                if periodic:
+                    await self.dispatch_once()
+                else:
+                    await self._select_once()
             except Exception as exc:  # noqa: BLE001
                 self._last_error = type(exc).__name__
                 logger.warning("work_scheduler_failed category=%s", self._last_error)
-            try:
-                async with asyncio.timeout(2):
-                    await self._selection_ready.wait()
-            except TimeoutError:
-                pass
-            self._selection_ready.clear()
 
     async def _wait_loop(self) -> None:
-        while True:
-            await self.poll_waits_once()
-            await asyncio.sleep(2)
+        async for periodic in _ticks(self._results_ready):
+            if periodic:
+                await self.poll_waits_once()
+            else:
+                # At most one active binding per owner fits the original page.
+                size = min(len(self._result_owners), self._waits.PAGE_SIZE)
+                await self.poll_waits_once({self._result_owners.pop() for _ in range(size)})
+            if self._result_owners:
+                self._results_ready.set()
 
-    async def poll_waits_once(self) -> None:
+    async def poll_waits_once(self, owners: set[str] | None = None) -> None:
         try:
-            await self._waits.deliver_due()
+            if owners is None:
+                await self._waits.deliver_due()
+            else:
+                await self._waits.deliver_due(work_ids=owners)
             self._last_wait_error = None
         except Exception as exc:  # noqa: BLE001
             self._last_wait_error = type(exc).__name__
@@ -239,7 +282,7 @@ class WorkScheduler:
         self._protocol_backlog = False
         self._protocol_backlog = await ProtocolStore(self.repository.database).cleanup() > 0
 
-    async def dispatch_once(self) -> list[asyncio.Task[None]]:  # noqa: C901
+    async def dispatch_once(self) -> list[asyncio.Task[None]]:
         """Maintain, select and dispatch without waiting for any resume to finish."""
 
         from yuki.runtime.foreground import repair_foreground
@@ -276,8 +319,12 @@ class WorkScheduler:
                 "work_maintenance_failed phase=settle_schedules category=%s",
                 self._last_maintenance_error,
             )
+        return await self._select_once()
+
+    async def _select_once(self) -> list[asyncio.Task[None]]:
         capacity = _MAX_IN_FLIGHT - len(self._in_flight)
         if not self._accepting or capacity <= 0:
+            self._selection_deferred = self._accepting
             return []
         with self._timed("selection"):
             async with self.repository.database.read_session() as session:
@@ -340,14 +387,17 @@ class WorkScheduler:
                                         scope.c.conversation_id == scopes.c.conversation_id,
                                     ).join(work, work.c.id == func.coalesce(ready, head))
                                 )
-                                .limit(capacity - len(rows))
+                                .limit(capacity + 1 - len(rows))
                             )
                         )
                         .mappings()
                         .all()
                     )
-                    if len(rows) == capacity:
+                    if len(rows) > capacity:
                         break
+                more_scopes = len(rows) > capacity
+                if more_scopes:
+                    rows.pop()
                 if rows:
                     self._selection_cursor = rows[-1]["conversation_id"]
                 if self._oldest_next and len(rows) < capacity:
@@ -359,13 +409,14 @@ class WorkScheduler:
                     self._oldest_next.intersection_update(
                         await session.scalars(select(oldest.c.value).where(backlog.exists()))
                     )
-        return self._dispatch(rows)
+        return self._dispatch(rows, more_scopes=more_scopes)
 
-    def _dispatch(self, rows: list[RowMapping]) -> list[asyncio.Task[None]]:
+    def _dispatch(self, rows: list[RowMapping], *, more_scopes: bool) -> list[asyncio.Task[None]]:
         started: list[asyncio.Task[None]] = []
         for row in rows:
             conversation_id = row["conversation_id"]
             item = dict(row)
+            item["backlog"] = more_scopes or item["backlog"]
             if item.pop("advanced"):
                 self._oldest_next.add(conversation_id)
             else:
@@ -401,3 +452,6 @@ class WorkScheduler:
                     self._selection_ready.set()
         finally:
             self._in_flight.pop(conversation_id, None)
+            if self._selection_deferred:
+                self._selection_deferred = False
+                self._selection_ready.set()

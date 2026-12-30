@@ -2129,6 +2129,11 @@ class SocialService:
                         raise
                     await self._record_work_delivery(persisted)
                     return persisted
+            category = (
+                exc.category
+                if isinstance(exc, TransportEffectError)
+                else type(exc).__name__[: TransportEffectError.MAX_CATEGORY_LENGTH]
+            )
             try:
                 with model_detail("social_settlement"):
                     async with self.database.immediate_session() as session:
@@ -2140,7 +2145,7 @@ class SocialService:
                             if dispatched and getattr(exc, "uncertain", True)
                             else OperationStatus.FAILED,
                             platform_reference=reference if confirmed else None,
-                            error_category=None if confirmed else type(exc).__name__[:64],
+                            error_category=None if confirmed else category,
                             session=session,
                         )
                         await self._record_work_delivery(

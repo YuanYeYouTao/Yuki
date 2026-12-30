@@ -31,6 +31,10 @@ L8 a record paused when its turn broke shows as running after ``resume``;
 L9 a loss stored before this change stays as it was after the device reconnects;
 L10 a fact that is not final ends the run: ``previous_acp_owner_not_attached`` during
    admission, or Codex's ``original_owner_not_attached``; the real result is then dropped.
+L11 watchdog still tracks a broken turn as waiting for execution, or drops a provisional
+   loss or the next prompt on the same record.
+L12 the connector dies during an approval and the orphaned request still expects an answer.
+L13 replacing only the Bot loses or restarts a prompt, including one that ends offline.
 
 Real Bot, real Connector with its ACP driver and a scripted stdio agent (L1-L8); the bridge
 suite's TLS device double for facts a real connector cannot be made to order (L9, L10).
@@ -58,7 +62,7 @@ from tests.integration.test_external_agent_bridge import (
     settled,
 )
 from tests.integration.test_external_agent_bridge import bridge as bridge
-from tests.integration.test_external_agent_delegation import _delegate
+from tests.integration.test_external_agent_delegation import _delegate, _operations
 from tests.support.subagents_helpers import read_results
 from websockets.asyncio.client import connect
 from yuki_agent_connector import connector as connector_module
@@ -67,10 +71,13 @@ from yuki_agent_connector.connector import Connector
 from yuki_agent_connector.journal import Journal
 
 from yuki.external_agents.db_models import AgentOperationModel
+from yuki.external_agents.delegation import watch_records
+from yuki.external_agents.service import ExternalAgentService
 from yuki.runtime.work_repository import WorkRepository
-from yuki.runtime.work_schema_v1 import inputs
+from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.sandbox.db_models import SandboxTaskRunModel
+from yuki.sandbox.task_repository import SandboxTaskRepository
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "acp-lost-turn-e2e.json"
@@ -206,6 +213,11 @@ async def _row(bridge, identity) -> dict[str, Any]:
     return await WorkRepository(bridge.database).get(identity)
 
 
+async def _watched(bridge, record) -> bool:
+    async with bridge.database.read_session() as reader:
+        return any(item["id"] == record for item in await watch_records(reader))
+
+
 async def _runs(bridge, record) -> list[str]:
     async with bridge.database.read_session() as reader:
         return list(
@@ -262,6 +274,20 @@ async def _lose(computer, loss, gate) -> None:
         gate.touch()
 
 
+async def _start_script(control, instance, computer, steps):
+    started = await control.tool_outcome(
+        "start_subtask",
+        {
+            "goal": json.dumps({"during": steps}),
+            "executor": {"agent": instance},
+            "cwd": str(computer.project),
+        },
+        "start",
+    )
+    assert started.ok, started
+    return started.data["id"]
+
+
 @pytest.mark.parametrize("loss", list(REASONS))
 async def test_a_broken_turn_ends_as_unknown_once_and_continues_in_its_session(
     bridge, tmp_path, monkeypatch, loss
@@ -276,17 +302,9 @@ async def test_a_broken_turn_ends_as_unknown_once_and_continues_in_its_session(
         instance = await computer.start()
         async with accepted_work(bridge) as control:
             parent = control.current["id"]
-            started = await control.tool_outcome(
-                "start_subtask",
-                {
-                    "goal": json.dumps({"during": [{"say": "half"}, {"wait": str(gate)}, ending]}),
-                    "executor": {"agent": instance},
-                    "cwd": str(computer.project),
-                },
-                "start",
+            record = await _start_script(
+                control, instance, computer, [{"say": "half"}, {"wait": str(gate)}, ending]
             )
-            assert started.ok, started
-            record = started.data["id"]
 
             async def prompted():
                 return bool(traced(computer.trace, "session/prompt"))
@@ -309,6 +327,7 @@ async def test_a_broken_turn_ends_as_unknown_once_and_continues_in_its_session(
         # L4: the device drops and comes back; nothing about the gone turn is new.
         await computer.reconnect()
         after_reconnect = await _row(bridge, record)
+        watched = await _watched(bridge, record)
         later_cards = (await _cards(bridge, parent))[len(cards) :]
 
         # L2: the parent waits on the same run again.
@@ -359,6 +378,7 @@ async def test_a_broken_turn_ends_as_unknown_once_and_continues_in_its_session(
             ],
             "card_status": [item["status"] for item in told],
             "still_lost_after_reconnect": after_reconnect["reason"] == lost["reason"],
+            "watched_after_reconnect": watched,
             "cards_after_reconnect": [item.get("event") for item in later_cards],
             "status_line_says_broken": "这一轮断了" in view.data["card"]["status_line"],
             "card_state": view.data["card"]["state"],
@@ -380,6 +400,7 @@ async def test_a_broken_turn_ends_as_unknown_once_and_continues_in_its_session(
             "card_says_broken_and_continuable": [True],
             "card_status": ["unknown"],
             "still_lost_after_reconnect": True,
+            "watched_after_reconnect": False,
             "cards_after_reconnect": [],
             "status_line_says_broken": True,
             "card_state": "unknown",
@@ -405,6 +426,150 @@ async def _acp_scene(bridge, driver="acp"):
     await computer.start()
     instance, session_id = await directory(bridge)
     return computer, instance, session_id
+
+
+@pytest.mark.parametrize("offline", [True, False])
+async def test_replacing_only_the_bot_preserves_the_active_turn(
+    bridge, tmp_path, monkeypatch, offline
+):
+    """L13. Pause only the new socket handshake. The connector and ACP owner live on."""
+    computer = Computer(bridge, tmp_path, monkeypatch)
+    gate = tmp_path / "end"
+    reconnect = asyncio.Event()
+    try:
+        instance = await computer.start()
+        async with accepted_work(bridge) as control:
+            parent = control.current["id"]
+            record = await _start_script(
+                control,
+                instance,
+                computer,
+                [{"say": "one "}, {"wait": str(gate)}, {"say": "result"}],
+            )
+            await _wait(control, record, "wait-for-turn")
+
+        async def admitted():
+            [op] = await _operations(bridge, record)
+            return op if json.loads(op.result_json or "{}").get("pending") else None
+
+        original = await until(admitted)
+        await computer.drained()
+        connection = computer.connector.connection
+
+        async def reattach(socket):
+            await reconnect.wait()
+            await connection(socket)
+
+        monkeypatch.setattr(computer.connector, "connection", reattach)
+        old = bridge.service
+        bridge.service = ExternalAgentService(
+            bridge.database, SandboxTaskRepository(bridge.database)
+        )
+        await old.close()
+        if offline:
+            gate.touch()
+
+            async def local_result():
+                return computer.connector.journal.operation(original.id).get("pending") is False
+
+            await until(local_result)
+        waiting = await _runs(bridge, record)
+        reconnect.set()
+        await until(computer.online)
+        if not offline:
+            gate.touch()
+        await until(_is(bridge, record, "completed"))
+        await computer.drained()
+        await _tick(bridge)
+        [after] = await _operations(bridge, record)
+        cards = await _cards(bridge, parent)
+        facts = {
+            "during_restart": waiting,
+            "same_run": (original.id, original.run_id) == (after.id, after.run_id),
+            "native_processes": len(traced(computer.trace, "started")),
+            "prompts": len(traced(computer.trace, "session/prompt")),
+            "parent": (await _row(bridge, parent))["state"],
+            "cards": [item["key"] for item in cards],
+            "result": json.loads(after.result_json)["text"],
+        }
+        RESULTS[f"bot_restart_offline_result_{offline}"] = facts
+        assert facts == {
+            "during_restart": ["waiting"],
+            "same_run": True,
+            "native_processes": 1,
+            "prompts": 1,
+            "parent": "queued",
+            "cards": ["worker-result"],
+            "result": "one result",
+        }
+    finally:
+        reconnect.set()
+        await computer.close()
+
+
+async def test_a_broken_turn_stops_waiting_for_its_native_approval(bridge, tmp_path, monkeypatch):
+    """L12: only loss of the turn ends the callback. A transport reconnect does not."""
+    computer = Computer(bridge, tmp_path, monkeypatch)
+    try:
+        instance = await computer.start()
+        permission = {
+            "toolCall": {"toolCallId": "app", "kind": "execute", "title": "make"},
+            "options": [{"optionId": "reject", "name": "Reject", "kind": "reject_once"}],
+        }
+        async with accepted_work(bridge) as control:
+            parent = control.current["id"]
+            record = await _start_script(control, instance, computer, [{"permission": permission}])
+        await until(_is(bridge, record, "waiting_user"))
+        await computer.reconnect()
+        async with acting(bridge, parent) as control:
+            live = await control.tool_outcome("get_tasks", {"id": record}, "live")
+        await computer.kill()
+        await computer.start()
+
+        async def settled_loss():
+            return await _runs(bridge, record) == ["completed"]
+
+        await until(settled_loss)
+        # The old Bot left this live record at waiting_user even though the
+        # original operation was already settled. Do not replay its approval.
+        async with bridge.database.immediate_session() as writer:
+            await writer.execute(
+                update(work).where(work.c.id == record).values(state="waiting_user")
+            )
+        await computer.reconnect()
+        async with acting(bridge, parent) as control:
+            lost = await control.tool_outcome("get_tasks", {"id": record}, "lost")
+            watched = await _watched(bridge, record)
+            resumed = await control.tool_outcome(
+                "manage_task",
+                {
+                    "action": "resume",
+                    "id": record,
+                    "text": json.dumps({"during": [{"say": "continued"}]}),
+                },
+                "resume",
+            )
+        if resumed.ok:
+            await until(_is(bridge, record, "completed"))
+        facts = {
+            "live_requests": len(live.data["card"]["pending"]),
+            "requests_after_loss": len(lost.data["card"]["pending"]),
+            "state": lost.data["card"]["state"],
+            "watched": watched,
+            "resumed": resumed.ok,
+            "prompts": len(traced(computer.trace, "session/prompt")),
+        }
+        RESULTS["permission_at_loss"] = facts
+        assert facts == {
+            "live_requests": 1,
+            "requests_after_loss": 0,
+            "state": "unknown",
+            "watched": False,
+            "resumed": True,
+            "prompts": 2,
+        }
+    finally:
+        await computer.close()
 
 
 LOST = {"status": "unknown", "reason": "native_prompt_result_unknown", "error_type": "Error"}
@@ -473,6 +638,7 @@ async def test_a_turn_that_broke_while_paused_is_still_shown_as_broken(bridge):
             "bare_resume": [bare.ok, bare.error_code],
             "record_after_bare_resume": state,
             "record_after_resume": (await _row(bridge, record))["state"],
+            "watching_new_prompt": await _watched(bridge, record),
             "prompts": len(prompts),
             "same_session": prompts[-1].get("session_id") == computer.native_session,
         }
@@ -481,6 +647,7 @@ async def test_a_turn_that_broke_while_paused_is_still_shown_as_broken(bridge):
             "bare_resume": [False, "resume_text_required"],
             "record_after_bare_resume": "suspended",
             "record_after_resume": "waiting_external",
+            "watching_new_prompt": True,
             "prompts": 2,
             "same_session": True,
         }
@@ -524,6 +691,7 @@ async def test_a_loss_stored_earlier_is_settled_when_the_device_reconnects(bridg
         row = await _row(bridge, record)
         facts = {
             "record": [row["state"], row["reason"]],
+            "watched_after_settlement": await _watched(bridge, record),
             "runs": await _runs(bridge, record),
             "wait_delivered": delivered,
             "parent": (await _row(bridge, parent))["state"],
@@ -532,6 +700,7 @@ async def test_a_loss_stored_earlier_is_settled_when_the_device_reconnects(bridg
         RESULTS["stored_before"] = facts
         assert facts == {
             "record": ["waiting_external", "native_prompt_result_unknown"],
+            "watched_after_settlement": False,
             "runs": ["completed"],
             "wait_delivered": 1,
             "parent": "queued",
@@ -559,9 +728,11 @@ async def test_a_provisional_loss_keeps_the_real_result(bridge, driver, reason):
             await computer.event(operation.id, "progress", {"status": "unknown", "reason": reason})
             unknown = await _row(bridge, record)
             runs = await _runs(bridge, record)
+            watched = await _watched(bridge, record)
             await computer.event(operation.id, "completed", {"status": "completed", "text": "real"})
         facts = {
             "while_unknown": [unknown["state"], unknown["reason"], *runs],
+            "watched_while_unknown": watched,
             "record": (await _row(bridge, record))["state"],
             "result": [
                 json.loads(item["text"]).get("summary")
@@ -572,6 +743,7 @@ async def test_a_provisional_loss_keeps_the_real_result(bridge, driver, reason):
         RESULTS[f"provisional_{driver}"] = facts
         assert facts == {
             "while_unknown": ["waiting_external", reason, "waiting"],
+            "watched_while_unknown": True,
             "record": "completed",
             "result": ["real"],
         }

@@ -29,6 +29,8 @@ import asyncio
 import io
 import json
 
+import pytest
+from nonebot.adapters.onebot.v11 import ActionFailed
 from PIL import Image
 from sqlalchemy import select
 from tests.integration.test_social_query_delivery import request_evidence
@@ -213,3 +215,86 @@ async def test_send_parts_name_kind_and_state_in_result_and_query(
     assert not any("文件说明" in call["text"] for call in physical)
     assert sum("LOST" in call["text"] for call in physical) == 1
     assert not any("第三句" in call["text"] or "第二段" in call["text"] for call in physical)
+
+
+@pytest.mark.parametrize(
+    ("code", "category", "split"),
+    [
+        (1200, "onebot_action_failed_1200", False),
+        (-23, "onebot_action_failed_neg_23", True),
+        (None, "ActionFailed", False),
+        ("secret", "ActionFailed", False),
+        (False, "ActionFailed", False),
+        (10**70, "ActionFailed", False),
+    ],
+)
+async def test_onebot_failed_answer_keeps_original_unknown_receipt(
+    database, tmp_path, tool_delivery_evidence, monkeypatch, code, category, split
+):
+    _, evidence = tool_delivery_evidence
+    case = await setup_run(database, tmp_path, mode="silent")
+    env = case.env
+    case.chat.runtime.runner.main_contract = MainAgentContract(case.chat, ShortState(env.store))
+    monkeypatch.setattr("yuki.social.service.random.uniform", lambda low, high: 0)
+    physical = []
+    original_call = env.bot.call_api
+
+    async def faulty(action, **params):
+        result = await original_call(action, **params)
+        physical.append(_texts(params))
+        if _texts(params) == "LOST":
+            info = {"status": "failed", "wording": "secret", "message": "secret", "data": result}
+            if code is not None:
+                info["retcode"] = code
+            raise ActionFailed(**info)
+        return result
+
+    env.bot.call_api = faulty
+    replies = []
+    evidence.update(physical=physical, replies=replies)
+
+    def respond(request):
+        if len(case.provider.requests) == 1:
+            text = "OK\nLOST\nTAIL" if split else "LOST"
+            return _tool("send", {"text": text}, "original-send")
+        replies.append(json.loads(request.messages[-1].content))
+        if len(replies) == 1:
+            target = {"operation_id": replies[0]["operation_id"]}
+            return _tool("read_chat", {"target": target}, "read-snapshot")
+        return "NO_REPLY"
+
+    case.provider._responder = respond
+    case.clock.advance(2)
+    run = await case.dispatch()
+    assert run.status.value == "succeeded"
+    sent, read = replies
+    operation_id = sent["operation_id"]
+    async with database.read_session() as session:
+        row = await session.get(SocialOperationModel, operation_id)
+        source = row.source_conversation_id
+    restarted = PresenceRouter(
+        database, GatewayConnectionRegistry(providers=builtin_provider_catalog())
+    )
+    evidence["restart"] = await read_history(
+        database,
+        {"target": {"operation_id": operation_id}},
+        SocialContext("restart", "read-original", source),
+        router=restarted,
+    )
+    assert physical == (["OK", "LOST"] if split else ["LOST"])
+    assert "secret" not in json.dumps(evidence)
+    assert sent["status"] == "unknown"
+    assert "event_id" not in sent
+    for receipt in (read["receipt"], evidence["restart"]["receipt"]):
+        assert receipt["operation_id"] == operation_id
+        assert receipt["receipt_status"] == "unknown"
+        if split:
+            assert receipt["parts"] == sent["parts"]
+            assert [part["status"] for part in sent["parts"]] == [
+                "succeeded",
+                "unknown",
+                "not_sent",
+            ]
+            assert sent["parts"][1]["error"] == category
+        else:
+            assert sent["error_category"] == receipt["error_category"] == category

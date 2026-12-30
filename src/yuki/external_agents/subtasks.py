@@ -572,7 +572,7 @@ async def manage_external(  # noqa: C901, PLR0912
                     move_work(
                         work.c.id == identity,
                         work.c.state.in_(
-                            ("completed", "failed", "waiting_external", "suspended")
+                            ("completed", "failed", "waiting_external", "waiting_user", "suspended")
                             if broken
                             else ("completed", "failed")
                         ),
@@ -808,6 +808,7 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
 
 async def _running_records(control: Any, actor: str) -> dict[str, list[dict[str, Any]]]:
     """Facts on the card: what each device is running or waiting on (no cap, D3)."""
+    from yuki.external_agents.delegation import delegation_state, delegation_work_state
     from yuki.identity.person_identity import person_family_condition
     from yuki.runtime.subagent_schema import children
 
@@ -815,7 +816,7 @@ async def _running_records(control: Any, actor: str) -> dict[str, list[dict[str,
     async with control.repository.database.read_session() as reader:
         records = (
             await reader.execute(
-                select(work.c.id, work.c.state, work.c.reason, children.c.executor_json)
+                select(work.c.id, delegation_work_state(), work.c.reason, children.c.executor_json)
                 .join(children, children.c.work_id == work.c.id)
                 .where(
                     children.c.executor_json.is_not(None),
@@ -827,8 +828,6 @@ async def _running_records(control: Any, actor: str) -> dict[str, list[dict[str,
                 .order_by(work.c.created, work.c.id)
             )
         ).all()
-    from yuki.external_agents.delegation import delegation_state
-
     for identity, state, reason, executor_json in records:
         executor = json.loads(executor_json)
         rows.setdefault(executor["device_id"], []).append(

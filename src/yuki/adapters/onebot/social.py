@@ -115,7 +115,18 @@ class OneBotSocialOperations:
             monitor.track_in_flight(handle) if monitor is not None else contextlib.nullcontext()
         )
         with tracking:
-            return await self._send_tracked(handle, target, message)
+            try:
+                return await self._send_tracked(handle, target, message)
+            except ActionFailed as exc:
+                # An action can fail after the platform accepted the message. Only
+                # the protocol code belongs in the receipt, never wording or data.
+                code = exc.info.get("retcode")
+                if type(code) is not int:
+                    raise
+                category = f"onebot_action_failed_{'neg_' if code < 0 else ''}{abs(code)}"
+                if len(category) > TransportEffectError.MAX_CATEGORY_LENGTH:
+                    raise
+                raise TransportEffectError(category, uncertain=True) from exc
 
     async def _send_tracked(  # noqa: C901
         self, handle: object, target: TransportTarget, message: TransportMessage

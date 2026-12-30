@@ -27,6 +27,7 @@ from yuki.runtime.work_repository import (
     deliver_notices,
     encode_json,
     move_work,
+    queue_work,
 )
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
@@ -520,7 +521,7 @@ class SubagentRepository:
         the reference its owner can delegate with.
         """
         from yuki.external_agents.db_models import AgentGrantModel, AgentInstanceModel
-        from yuki.external_agents.delegation import delegation_state
+        from yuki.external_agents.delegation import delegation_state, delegation_work_state
 
         grant = func.json_extract(children.c.executor_json, "$.grant_id")
         instance = func.json_extract(children.c.executor_json, "$.instance_id")
@@ -528,7 +529,7 @@ class SubagentRepository:
         query = (
             select(
                 work.c.id,
-                work.c.state,
+                delegation_work_state(),
                 work.c.reason,
                 work.c.updated,
                 func.substr(work.c.goal, 1, 80).label("goal"),
@@ -661,14 +662,10 @@ class SubagentRepository:
                     .where(waits.c.work_id == destination, waits.c.status == "active")
                     .values(status="cancelled", updated=time.time())
                 )
-                await session.execute(
-                    move_work(
-                        work.c.id == destination,
-                        state="queued",
-                        checkpoint_json=func.json_remove(
-                            work.c.checkpoint_json, "$.accepted_control"
-                        ),
-                    )
+                await queue_work(
+                    session,
+                    work.c.id == destination,
+                    checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
                 )
             return {
                 "message_id": key,
@@ -816,6 +813,7 @@ class SubagentRepository:
                 }
                 for lease, row, result in notifications
             ],
+            run_result=True,
         )
         return published
 

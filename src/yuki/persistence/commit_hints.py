@@ -39,6 +39,8 @@ class _Changes:
     receipts: set[tuple[str | None, str | None, str]] = field(default_factory=set)
     works: list[_Work] = field(default_factory=list)
     entries: list[tuple[str, set[str]]] = field(default_factory=list)
+    queued_scopes: set[str] = field(default_factory=set)
+    result_owners: set[str] = field(default_factory=set)
     progress: set[str] | None = None
     callbacks: list[Callable[[], None]] = field(default_factory=list)
     scoped: bool = False
@@ -55,6 +57,8 @@ class _Changes:
         self.receipts.update(child.receipts)
         self.works.extend(child.works)
         self.entries.extend(child.entries)
+        self.queued_scopes.update(child.queued_scopes)
+        self.result_owners.update(child.result_owners)
         if child.progress is not None:
             self.agents(child.progress, child.progress_only)
         # Only the outer owner can declare that the whole commit is scoped.
@@ -98,6 +102,14 @@ def scope_commit(session: AsyncSession) -> None:
 def notify_only(session: AsyncSession, callback: Callable[[], None]) -> None:
     """Standalone writers with no other effects can replace general invalidation."""
     _changes(session).callbacks.append(callback)
+
+
+def mark_queued(session: AsyncSession, conversation_id: str) -> None:
+    _changes(session).queued_scopes.add(conversation_id)
+
+
+def mark_run_results(session: AsyncSession, owners: set[str]) -> None:
+    _changes(session).result_owners.update(owners)
 
 
 def mark_work_change(
@@ -173,6 +185,8 @@ def _follow(index: dict[str, set[Queue]], queue: Queue, old: set[str], current: 
 class CommitHints:
     def __init__(self) -> None:
         self._closed = False
+        self.on_work_ready: Callable[[set[str], set[str]], None] | None = None
+        self.on_queue_released: Callable[[str], None] | None = None
         self._readers: dict[Queue, _Reader] = {}
         self._people: dict[str, set[Queue]] = {}
         self._activity: dict[str, set[Queue]] = {}
@@ -286,6 +300,8 @@ class CommitHints:
         if changes is None:
             self.publish()
             return
+        if self.on_work_ready and (changes.queued_scopes or changes.result_owners):
+            self.on_work_ready(changes.queued_scopes, changes.result_owners)
         mixed = bool(changes.receipts or changes.entries or changes.works)
         if changes.callbacks and not mixed and changes.progress is None:
             failed = False
