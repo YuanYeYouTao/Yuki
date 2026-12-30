@@ -11,9 +11,8 @@ published public prefix only grows at its end. Failure cases, written before the
 - P6 a later request rewrites an already published public prefix instead of appending.
 - P7 delivery receipts, failed sends or retries change the order.
 - P8 the measurement is void: no real outbound events, or non-contiguous IDs misread.
-- P9 the trigger is not the last visible event (it waited behind a Work that kept
-  sending): its Main excludes it and regroups Yuki's lines on both sides; the latest
-  line still jumps ahead of the earlier ones.
+- P9 a trigger waits behind a Work that keeps sending. The delayed Main or the next
+  chat moves a later line ahead of the trigger or an earlier line.
 
 Main, Social, projection and SQLite are real; model replies are scripted. The artifact
 records, for each later request, the event IDs of the visible public messages in order.
@@ -29,12 +28,9 @@ from sqlalchemy import select
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_model_invocation_request_kind_e2e import chained
 from tests.integration.test_work_wake_rule_e2e import _calls
-from tests.support.canonical_identity import ensure_person
 from tests.support.fixed_contract_fixture import bind_main_contract
-from tests.support.mid_work_trigger import wake_with_mid_trigger
 from tests.support.social_identity_cases import social_env
 
-from yuki.conversation.prompt_history import PromptHistorySource
 from yuki.domain.messages import ChatResponse
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
@@ -221,87 +217,23 @@ async def test_sends_after_public_compaction_keep_event_order(database, tmp_path
 
 async def test_trigger_queued_behind_work_sends_keeps_event_order(database, tmp_path, monkeypatch):
     """P9: a user line arrives mid Work; its queued Main renders Yuki's lines around it."""
-    from tests.integration.test_work_wake_cache_layout_e2e import Story
+    from tests.integration.test_queued_trigger_order_e2e import _history, _story
 
-    renders = []
-    render = PromptHistorySource.render
-
-    def probe(self, rows, *, through_event_id, current_event_id):
-        out = render(
-            self, rows, through_event_id=through_event_id, current_event_id=current_event_id
-        )
-        renders.append(
-            {
-                "current": current_event_id,
-                "through": through_event_id,
-                "answered": self._answered_through if self._compacted else 0,
-                "fresh": [row.id for row in rows if row.id != current_event_id],
-                "regrouped": sorted(
-                    set(self._excluded_groups(current_event_id, through_event_id).values())
-                ),
-                "grouped": [list(ids) for ids, _ in out[0]],
-            }
-        )
-        return out
-
-    monkeypatch.setattr(PromptHistorySource, "render", probe)
-    s = Story(database, tmp_path, "deepseek", monkeypatch)
-    await s.open()
-    async with s.database.immediate_session() as writer:
-        other = await ensure_person(writer, "10002")
-    try:
-        await s.turn("seed", 0, "Please record this.")
-        await s.command("compact", 0.05, "/ai compact")
-        start_b = _calls(("manage_task", {"action": "start", "goal": "PROJECT_B"}, "b-begin"))
-        await s.turn("startB", 0.1, "PROJECT_B please", start_b, s.wait(1, "b-wait"))
-        script = [
-            _send("SEND_b0", "b-send0"),
-            _calls(("read_chat", {}, "peek")),
-            _send("SEND_b1", "b-send1"),
-            _send("SEND_b2", "b-send2"),
-            s.wait(2, "b1-wait"),
-        ]
-        await wake_with_mid_trigger(s, other, script, monkeypatch)
-        await s.turn("chat", 1.5, "USER_chat")
-    finally:
-        await s.close()
-        async with s.database.read_session() as reader:
-            events = [
-                (row.id, row.direction, (row.content or "")[:12], row.occurred_at.isoformat())
-                for row in await reader.scalars(select(ChatEventModel).order_by(ChatEventModel.id))
-            ]
-        await s.database.close()
-    (mid,) = [i for i, d, text, _ in events if d == "inbound" and text.startswith("USER_mid")]
-    sends = [i for i, d, text, _ in events if d == "outbound" and text.startswith("SEND_b")]
-    seen = {}
-    for i, (label, item) in enumerate(zip(s.labels, s.sent, strict=True)):
-        request = item["request"]
-        # The delayed Main runs under the story label of the Work that just waited.
-        if "USER_mid" in (request.messages[-1].content or ""):
-            seen[f"mid#{i}"] = request
-        elif label == "chat":
-            seen[f"chat#{i}"] = request
-    shown = {key: _ids(request, "SEND_b") for key, request in seen.items()}
-    marker = re.compile(r"(?m)^#(\d+)>")
-    public = {
-        key: [int(i) for m in request.messages for i in marker.findall(m.content or "")]
-        for key, request in seen.items()
-    }
-    report = {
-        "events": events,
-        "shown": shown,
-        "public": public,
-        "labels": s.labels,
-        "renders": renders,
-    }
+    events, requests = await _story(
+        database, tmp_path, monkeypatch, compact=True, arrive=True, after=2
+    )
+    seen = [(label, r) for label, r, _ in requests if label in {"mid", "chat"}]
+    public = [_history(r) for _, r in seen]
+    shown = [_ids(r, "SEND_b") for _, r in seen]
+    report = {"events": events, "labels": [k for k, _ in seen], "public": public, "shown": shown}
     _write("queued-trigger", report)
-    # P8: the trigger sits between Yuki's lines, and its own Main regrouped across it.
-    assert sends[0] < mid < sends[1], report
-    (queued_render,) = [r for r in renders if r["current"] == mid]
-    assert queued_render["through"] >= sends[-1], report
-    assert any(g[0] < mid < g[-1] for g in queued_render["regrouped"]), report
-    bad = {k: v for k, v in shown.items() if [i for i, _ in v] != sorted(i for i, _ in v)}
-    assert not bad, (bad, report)  # P9
-    (waited,) = [v for k, v in public.items() if k.startswith("mid#")]
-    (later,) = [v for k, v in public.items() if k.startswith("chat#")]
-    assert later[: len(waited) - 1] == waited[:-1], report  # P6
+
+    (mid,) = [i for i, d, text in events if d == "inbound" and text == "USER_mid"]
+    sends = [(i, text) for i, d, text in events if d == "outbound" and text.startswith("SEND_b")]
+    assert [text for _, text in sends] == ["SEND_b0", "SEND_b1", "SEND_b2"], report
+    assert sends[0][0] < mid < sends[1][0], report  # P8
+    assert report["labels"] == ["mid", "chat"], report
+    assert shown == [sends, sends], report  # P4/P9
+    waited, later = public
+    assert waited == sorted(waited) and waited.count(mid) == 1, report
+    assert later[: len(waited)] == waited, report  # P6

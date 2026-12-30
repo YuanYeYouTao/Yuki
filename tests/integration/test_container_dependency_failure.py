@@ -81,7 +81,7 @@ async def test_start_failure_closes_all_constructed_http_owners_even_before_thei
         async def failed_freeze():
             raise failure
 
-        monkeypatch.setattr(app.main_agent_contract, "definitions", failed_freeze)
+        monkeypatch.setattr(app.main_agent_contract, "freeze", failed_freeze)
     try:
         with pytest.raises(ClientError if phase == "identity" else RuntimeError) as caught:
             await asyncio.wait_for(app.start(), 5)
@@ -91,5 +91,5 @@ async def test_start_failure_closes_all_constructed_http_owners_even_before_thei
         assert not app.database.writer_available
         assert await database.ping()
     finally:
-        for client in clients:
-            await client.aclose()
+        # A missed failure injection can leave the entire app running.
+        await app.close()
