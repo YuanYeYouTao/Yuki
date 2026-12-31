@@ -29,7 +29,7 @@ from PIL import Image
 from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.integration.test_plugin_memory_live_grants import memory_scene
-from tests.support.automation_unified_delivery_helpers import setup_run
+from tests.support.automation_unified_delivery_helpers import configure_result_budget, setup_run
 from tests.unit.test_history_dispatch_ownership import _tool
 
 from yuki.automation.models import RunStatus
@@ -41,28 +41,6 @@ from yuki.persistence.models import ToolArtifactModel
 from yuki.tool_results.access import ArtifactAccess
 from yuki.tool_results.artifacts import ToolArtifactRepository
 from yuki.web.models import WebMode, WebSearchResponse, WebSearchSource
-
-
-async def _configure(chat, *, characters, tokens=None):
-    """Use the real configuration owner, including its persisted overrides."""
-    changes = []
-    for key, value in (
-        ("agent.tool_result_max_characters", characters),
-        ("tooling.result_token_budget", tokens),
-    ):
-        if value is None:
-            continue
-        change = await chat._runtime_config.set_override(
-            key,
-            value,
-            scope_type="global",
-            scope_id="",
-            actor_user_id="10001",
-            trigger_message_id="tool-delivery-config",
-        )
-        assert change.success, change
-        changes.append({"key": key, "value": value, "change_id": change.change_id})
-    return changes
 
 
 def _last_result(request, call_id):
@@ -100,9 +78,14 @@ async def test_small_web_results_reach_the_next_main_request(
     database, tmp_path, tool_delivery_evidence
 ):
     evidence_dir, evidence = tool_delivery_evidence
-    case = await setup_run(database, tmp_path, mode="silent", work_enabled=False)
-    case.settings.web_mode = WebMode.TAVILY
-    case.settings.context_compact_trigger_tokens = 500000
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        work_enabled=False,
+        web_mode=WebMode.TAVILY,
+        context_compact_trigger_tokens=500000,
+    )
     root = tmp_path / "artifacts"
     case.chat._tool_artifacts = ToolArtifactRepository(database, root, retention_seconds=600)
     original = "完整研究正文 " * 500 + "WEB_BODY_TAIL"
@@ -179,10 +162,15 @@ async def test_public_reader_uses_effective_budget_and_exact_unicode_continuatio
     requested_limit,
 ):
     _, evidence = tool_delivery_evidence
-    case = await setup_run(database, tmp_path, mode="silent", work_enabled=False)
-    case.settings.web_mode = WebMode.TAVILY
-    changes = await _configure(case.chat, characters=agent_budget, tokens=token_budget)
-    case.settings.context_compact_trigger_tokens = 500000
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        work_enabled=False,
+        web_mode=WebMode.TAVILY,
+        context_compact_trigger_tokens=500000,
+    )
+    changes = await configure_result_budget(case.chat, characters=agent_budget, tokens=token_budget)
     budget = token_budget * 4 if token_budget is not None else agent_budget
     root = tmp_path / "artifacts"
     case.chat._tool_artifacts = ToolArtifactRepository(database, root, retention_seconds=600)
@@ -251,10 +239,15 @@ async def test_oversized_first_web_source_exposes_body_and_exact_continuation(
 ):
     """A source too large for a whole array item still exposes its real body, separately."""
     _, evidence = tool_delivery_evidence
-    case = await setup_run(database, tmp_path, mode="silent", work_enabled=False)
-    case.settings.web_mode = WebMode.TAVILY
-    case.settings.context_compact_trigger_tokens = 500000
-    changes = await _configure(case.chat, characters=4096)
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        work_enabled=False,
+        web_mode=WebMode.TAVILY,
+        context_compact_trigger_tokens=500000,
+    )
+    changes = await configure_result_budget(case.chat, characters=4096)
     root = tmp_path / "first-source-artifacts"
     case.chat._tool_artifacts = ToolArtifactRepository(database, root, retention_seconds=600)
     original = "正文开头 " + "网页资料ß😀" * 1500 + " WEB_SOURCE_TAIL"
@@ -350,7 +343,7 @@ async def test_plugin_memory_keeps_complete_selected_facts_before_delivery(
                 )
             )
         )
-    changes = await _configure(chat, characters=agent_budget, tokens=token_budget)
+    changes = await configure_result_budget(chat, characters=agent_budget, tokens=token_budget)
     source = replace(source, runtime_config=await chat._runtime_config.snapshot())
     root = tmp_path / "memory-artifacts"
     chat._tool_artifacts = ToolArtifactRepository(database, root, retention_seconds=600)
@@ -425,7 +418,7 @@ async def test_budget_configuration_owner_keeps_valid_overrides(
     case = await setup_run(database, tmp_path, mode="silent", work_enabled=False)
     changes = []
     for value in (32000, 1, 64001):
-        changes.extend(await _configure(case.chat, characters=value))
+        changes.extend(await configure_result_budget(case.chat, characters=value))
         assert (
             await case.chat._runtime_config.snapshot()
         ).agent.tool_result_max_characters == value
@@ -464,7 +457,7 @@ async def test_oversized_memory_fact_continues_from_its_actual_preview(
     chat, source, host, fact, _ = await memory_scene(
         database, tmp_path, provider, "person", personal_content=original
     )
-    changes = await _configure(chat, characters=1024, tokens=1024)
+    changes = await configure_result_budget(chat, characters=1024, tokens=1024)
     source = replace(source, runtime_config=await chat._runtime_config.snapshot())
     root = tmp_path / "single-memory-artifacts"
     chat._tool_artifacts = ToolArtifactRepository(database, root, retention_seconds=600)

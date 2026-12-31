@@ -366,14 +366,25 @@ async def test_direct_question_reply_wakes_original_work(database, monkeypatch):
     reply = await replies._event(database, scope, "answer", quote=question)
     selected = asyncio.Queue()
     timeouts = []
+    report = {}
 
     async def resume(item):
+        report["idle_at_dispatch"] = len(timeouts)
         await selected.put(item["id"])
         await asyncio.Event().wait()
 
     scheduler = WorkScheduler(repository, resume, chat_admission_enabled=True)
+    work_ready = scheduler._work_ready
+
+    def observe_commit(scopes, owners):
+        # Polls before the reply is committed cannot dispatch it. Measure from
+        # the first hint for this scope through actual selection, not fixture IO.
+        if original.canonical_conversation_id in scopes and "idle_at_dispatch" not in report:
+            report.setdefault("idle_at_commit", len(timeouts))
+        work_ready(scopes, owners)
 
     idle = _observe_idle(scheduler, monkeypatch, timeouts)
+    monkeypatch.setattr(scheduler, "_work_ready", observe_commit)
     try:
         await scheduler.start()
         async with asyncio.timeout(10):
@@ -381,7 +392,8 @@ async def test_direct_question_reply_wakes_original_work(database, monkeypatch):
             row = await replies._match(repository, reply)
             assert row["work_id"] == owner and row["ready"]
             assert await selected.get() == owner
-        assert not timeouts
+        assert "idle_at_commit" in report
+        assert report["idle_at_commit"] == report["idle_at_dispatch"]
     finally:
         await scheduler.close()
-        _artifact("question", {"idle_timeouts": len(timeouts)})
+        _artifact("question", {**report, "idle_timeouts": len(timeouts)})

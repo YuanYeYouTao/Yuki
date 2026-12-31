@@ -103,10 +103,15 @@ async def test_nonwork_storage_fallback_cannot_publish_invalidated_original_sour
     # publication writer. The fallback must not turn old content into inline
     # success, and neither failure permits replaying the original read.
     evidence_dir, evidence = tool_delivery_evidence
-    case = await setup_run(database, tmp_path, mode="silent", work_enabled=False)
-    case.settings.agent_tool_result_max_characters = 8000
-    case.settings.tooling_result_token_budget = None
-    case.settings.tooling_result_artifact_enabled = failure != "disabled"
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        work_enabled=False,
+        agent_tool_result_max_characters=8000,
+        tooling_result_token_budget=None,
+        tooling_result_artifact_enabled=failure != "disabled",
+    )
     marker = "INVALIDATED-ORIGINAL-BODY "
     seeded = await seed_scoped_event(
         case.env.service.writer,
@@ -238,11 +243,15 @@ async def test_main_keeps_bounded_content_and_original_effect_at_result_boundari
             "status": "succeeded",
         }
     )
-    case = await setup_run(database, tmp_path, mode="silent")
-    case.settings.agent_tool_result_max_characters = budget
-    case.settings.tooling_result_token_budget = None
-    case.settings.tooling_result_artifact_enabled = boundary != "disabled"
-    case.settings.tooling_result_item_limit = 1 if boundary == "nested_item_limit" else None
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        agent_tool_result_max_characters=budget,
+        tooling_result_token_budget=None,
+        tooling_result_artifact_enabled=boundary != "disabled",
+        tooling_result_item_limit=1 if boundary == "nested_item_limit" else None,
+    )
     store_root = tmp_path / "boundary-artifacts"
     case.chat._tool_artifacts = ToolArtifactRepository(
         database,
@@ -375,10 +384,14 @@ async def test_main_send_preview_keeps_each_real_part_identity_and_status(
     lose_second_confirmation,
 ):
     evidence_dir, evidence = tool_delivery_evidence
-    case = await setup_run(database, tmp_path, mode="silent")
-    case.settings.agent_tool_result_max_characters = 1400
-    case.settings.tooling_result_token_budget = None
-    case.settings.reply_hard_max_messages = 2
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        agent_tool_result_max_characters=1400,
+        tooling_result_token_budget=None,
+        reply_hard_max_messages=2,
+    )
     store_root = tmp_path / "send-artifacts"
     case.chat._tool_artifacts = ToolArtifactRepository(database, store_root, retention_seconds=600)
     original_api = case.env.bot.call_api
