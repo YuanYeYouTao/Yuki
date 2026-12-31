@@ -1015,6 +1015,9 @@ recovery 的 `exit_reason='failed'` 且 Work 的 `reason` 等于 `failure_json.c
 且原因文本恰等于残留的旧失败码，就会被误报（概率未知）。facts 只含 ID、revision、分类码、stage、失败码、时间、模型请求数
 和 `resume_blocker`（原执行链能否继续，为空表示可以），不含 goal 与 diagnostics。failed 期间 revision 不变，所以同一 Work
 恢复后再失败是新的一次；Work 被恢复、放弃或删除后问题按清除计时关闭。与存储持有者列表各自独立，不去重。
+[任务通知](../operations/watchdog.zh-CN.md#怎样认出是哪件事)在开口前按本批 Work ID 和收件人当前身份读取可见目标，
+父子分别核权，按观察时的父子关系关联。未命名时只补开始时间和最近动作及其时间。定时安排取原运行版本的名称。
+展示资料随本次激活装配，不改变问题键、持久回执和管理权限。
 本次范围（同会话、同代、同来源）里找不到的 failed Work，当前超管仍可用 `manage_task(cancel, id)` 放弃恢复
 （[#673 任务书](../history/2026-11/Yuki-超管放弃跨会话代与群SELF的failed-Work任务书-2026-11-21.md)），包括旧会话代、群里的 SELF Work、
 工作者和别人的委派记录。核验：本轮原 actor Person 当前是超管（reader 先核，写事务内再核）；本轮是该人物自己的直接输入

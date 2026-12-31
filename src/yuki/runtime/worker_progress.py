@@ -12,8 +12,8 @@ from yuki.runtime.work_control import _iso
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 
 
-def _latest_effect(workers: Select[Any]) -> Select[Any]:
-    # An indexed seek for each authorized worker. Never load a previous tool result.
+def with_latest_effect(workers: Select[Any]) -> Select[Any]:
+    """One indexed seek per authorized Work, returning the time and action, not its result."""
     latest = (
         select(effects.c.effect_key)
         .where(effects.c.work_id == work.c.id)
@@ -85,7 +85,7 @@ async def read_progress(
 ) -> dict[str, dict[str, Any]]:
     parents = {}
     activity = {}
-    for worker, parent, updated, kind in await reader.execute(_latest_effect(workers)):
+    for worker, parent, updated, kind in await reader.execute(with_latest_effect(workers)):
         parents[worker] = parent
         if updated is not None:
             activity[worker] = (updated, kind)
