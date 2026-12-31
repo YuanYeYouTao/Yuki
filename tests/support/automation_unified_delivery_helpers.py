@@ -23,6 +23,28 @@ from yuki.time.service import TimeContextService
 from yuki.workspace.short_state import ShortState
 
 
+async def configure_result_budget(chat, *, characters, tokens=None):
+    """Use the real configuration owner, including its persisted overrides."""
+    changes = []
+    for key, value in (
+        ("agent.tool_result_max_characters", characters),
+        ("tooling.result_token_budget", tokens),
+    ):
+        if value is None:
+            continue
+        change = await chat._runtime_config.set_override(
+            key,
+            value,
+            scope_type="global",
+            scope_id="",
+            actor_user_id="10001",
+            trigger_message_id="tool-delivery-config",
+        )
+        assert change.success, change
+        changes.append({"key": key, "value": value, "change_id": change.change_id})
+    return changes
+
+
 async def setup_run(
     database,
     tmp_path,
@@ -38,6 +60,7 @@ async def setup_run(
     self_memory_enabled=False,
     provider=None,
     subagents_enabled=False,
+    **settings_overrides,
 ):
     env = await social_env(database, tmp_path)
     if privileged:
@@ -77,6 +100,7 @@ async def setup_run(
         runtime_work_enabled=work_enabled,
         self_memory_enabled=self_memory_enabled,
         subagents_enabled=subagents_enabled,
+        **settings_overrides,
     )
     harness = build_harness(database, settings, provider)
     chat = harness.processor._chat

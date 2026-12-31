@@ -199,10 +199,14 @@ async def test_main_history_search_archives_original_requested_page(
     from yuki.domain.messages import ToolCall, ToolFunction
     from yuki.tool_results.artifacts import ToolArtifactRepository
 
-    case = await setup_run(database, tmp_path, mode="silent")
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        work_enabled=work_enabled,
+        context_compact_trigger_tokens=500000,
+    )
     _, evidence = tool_delivery_evidence
-    case.settings.runtime_work_enabled = work_enabled
-    case.settings.context_compact_trigger_tokens = 500000
     store = ToolArtifactRepository(database, tmp_path / "artifacts", retention_seconds=60)
     case.chat._tool_artifacts = store
     originals = []

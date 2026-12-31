@@ -171,13 +171,13 @@ class ResidentScene:
                     user_id=QQ[person], nickname=f"person-{person}", group_id=GROUPS[group]
                 ),
             )
+        settings.setdefault("memory_embedding_enabled", False)
         self.settings = make_settings(
             self.database.url,
             enabled_groups_csv=",".join(GROUPS.values()),
             runtime_work_enabled=work_enabled,
             automation_enabled=True,
             memory_dream_enabled=True,
-            memory_embedding_enabled=False,
             **settings,
         )
         self.harness = build_harness(self.database, self.settings, self.provider)
@@ -594,7 +594,6 @@ class ResidentScene:
         from yuki.concurrency import ConcurrencyManager
         from yuki.memory.dream.repository import DreamRepository
         from yuki.memory.dream.service import DreamService
-        from yuki.memory.embedding.fake import FakeEmbeddingProvider
         from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
         from yuki.memory.fts import SQLiteMemoryFTSIndex
         from yuki.memory.retrieval import MemoryRetriever
@@ -615,7 +614,6 @@ class ResidentScene:
                     repository=memories.repository,
                     lexical_index=SQLiteMemoryFTSIndex(self.database),
                 ),
-                provider=FakeEmbeddingProvider(),
             ),
             models=models,
             concurrency=ConcurrencyManager(),

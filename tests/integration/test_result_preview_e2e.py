@@ -26,10 +26,15 @@ async def test_main_history_preview_resumes_at_first_unseen_event(
     database, tmp_path, tool_delivery_evidence, work_enabled
 ):
     directory, evidence = tool_delivery_evidence
-    case = await setup_run(database, tmp_path, mode="silent", work_enabled=work_enabled)
-    case.settings.agent_tool_result_max_characters = 7000
-    case.settings.tooling_result_token_budget = None
-    case.settings.context_compact_trigger_tokens = 500000
+    case = await setup_run(
+        database,
+        tmp_path,
+        mode="silent",
+        work_enabled=work_enabled,
+        agent_tool_result_max_characters=7000,
+        tooling_result_token_budget=None,
+        context_compact_trigger_tokens=500000,
+    )
     store = ToolArtifactRepository(database, tmp_path / "originals", retention_seconds=60)
     case.chat._tool_artifacts = store
     originals = []

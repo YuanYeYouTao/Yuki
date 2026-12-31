@@ -126,10 +126,13 @@ async def test_settled_selection_only_rechecks_a_concurrent_text_change(
             premature.append(True)
         rows = await pending(*args, **kwargs)
         scans.append(len(rows))
-        if release.is_set() and kwargs.get("active") and not rows:
-            skipped.set()
-        if text.is_set() and not rows:
-            started.set()
+        if kwargs.get("active") and not rows:
+            # The scan has dispatched the owner and reached its end. The owner
+            # may still be reading the intent before entering the selector.
+            if release.is_set():
+                skipped.set()
+            else:
+                started.set()
         return rows
 
     monkeypatch.setattr(env.bot, "call_api", send)
@@ -141,7 +144,6 @@ async def test_settled_selection_only_rechecks_a_concurrent_text_change(
         await asyncio.wait_for(text.wait(), 3)
         library.release.clear()
         await delivery.start()
-        await asyncio.wait_for(library.entered.wait(), 3)
         await asyncio.wait_for(started.wait(), 3)
         owner = next(iter(delivery._deliveries.values()))
         count = len(scans)
@@ -161,6 +163,7 @@ async def test_settled_selection_only_rechecks_a_concurrent_text_change(
             await sending
         receipt = await settle(delivery, env.context)
         assert receipt["status"] == "succeeded"
+        assert library.entered.is_set()
         assert library.select_calls == 1
         assert sum(action == "send_group_msg" for action, _ in env.bot.calls) == 2
         save(f"sequence-{overlap}", discovery_rows=scans, before_selection=count)

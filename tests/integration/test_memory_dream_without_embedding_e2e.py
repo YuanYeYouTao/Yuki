@@ -212,17 +212,25 @@ async def test_enabled_without_a_key_runs_the_same_night(database, tmp_path, mon
     """N2: ``.env.example`` ships the switch on and the key empty."""
     _shanghai(6, 5, 30)
     monkeypatch.setattr(worker_module, "datetime", _Clock)
-    scene = await _build(database, tmp_path)
-    service = scene.dream().service
-    service._embeddings._settings = scene.settings.model_copy(
-        update={"memory_embedding_enabled": True, "memory_embedding_api_key": ""}
+    scene = await _build(
+        database,
+        tmp_path,
+        memory_embedding_enabled=True,
+        memory_embedding_base_url="https://embedding.invalid",
+        memory_embedding_api_key="",
     )
-    service._embeddings.provider = None
-    await service._embeddings.start()
-    assert service._embeddings.enabled and service._embeddings.profile_id is None
-    wanted = await _remember(scene, "评估表只看秋季入学的项目")
-    await _poll(scene.dream().worker)
-    assert wanted in (await scene.turn("A", "还记得吗")).fact_ids
+    dream = scene.dream()
+    embeddings = dream.service._embeddings
+    await embeddings.start()
+    try:
+        assert embeddings.enabled and embeddings.provider is None
+        assert embeddings.profile_id is None
+        wanted = await _remember(scene, "评估表只看秋季入学的项目")
+        await _poll(dream.worker)
+        assert wanted in (await scene.turn("A", "还记得吗")).fact_ids
+        _artifact("no-key", {"runs": await _runs(scene), "profile_id": embeddings.profile_id})
+    finally:
+        await embeddings.close()
 
 
 async def test_connecting_embeddings_later_does_not_review_again(scene):

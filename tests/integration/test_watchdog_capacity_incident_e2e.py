@@ -457,7 +457,7 @@ async def _delegation(
                 generation=1,
                 source_key=f"executor:{record}",
                 source_json=json.dumps({"origin": "user_message", "worker": True}),
-                goal="SECRET-GOAL 修复构建",
+                goal="修复构建 password=SECRET-GOAL",
                 state=state,
                 reason=reason,
                 created=now,
@@ -565,6 +565,7 @@ async def test_capacity_incident_is_told_once_and_again_after_it_recurs(database
     assert context is not None and context["origin"] == "proactive_private"
     said = {issue["key"]: issue["facts"] for issue in context["watchdog"]["issues"]}
     assert said["protocol_storage_capacity"]["suspended_work_ids"] == [parent]
+    assert context["watchdog"]["tasks"][parent]["started_at"]
     _secret_free(context)
     # F8: told during the capacity incident, without a Work or a protocol object.
     sends = scene.sends()
@@ -614,6 +615,7 @@ async def test_capacity_incident_is_told_once_and_again_after_it_recurs(database
     assert [issue["key"] for issue in second["watchdog"]["issues"]] == [
         f"delegation_waiting_parent:{delegated['record']}"
     ]
+    assert "修复构建" in second["watchdog"]["tasks"][delegated["record"]]["goal"]
     _secret_free(second)
     async with database.read_session() as reader:
         facts = " ".join(await reader.scalars(select(watchdog_issues.c.facts_json)))

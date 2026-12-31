@@ -43,6 +43,7 @@ async def test_competing_memory_work(database, tmp_path, monkeypatch, mode):
 
 async def _overlap(database, tmp_path, monkeypatch, sample, writer, mode):
     scene = await memory._scene(database, tmp_path)
+    scene.settings.memory_embedding_enabled = True
     upstream = memory._Upstream(hold=frozenset({"reflection", "dream"}))
     executor = memory._executor(database, upstream, writer=writer)
     workers = memory._workers(scene, executor)

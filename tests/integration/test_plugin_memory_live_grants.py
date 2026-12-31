@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 from tests.integration.test_plugin_agent_domain_grants import source_host
 from tests.support.account_observations import apply_observations, profile_message
+from tests.support.automation_unified_delivery_helpers import configure_result_budget
 from tests.unit.test_history_dispatch_ownership import _tool
 
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
@@ -201,8 +202,7 @@ async def test_memory_live_scope_does_not_change_original_result_artifact_proof(
         "none",
         personal_content="Original personal fact " * 2000,
     )
-    chat._settings.tooling_result_token_budget = 256
-    chat._settings.agent_tool_result_max_characters = 1000
+    await configure_result_budget(chat, characters=1000, tokens=256)
     source = replace(source, runtime_config=await chat._runtime_config.snapshot())
     chat._tool_artifacts = ToolArtifactRepository(
         database, tmp_path / "results", retention_seconds=60

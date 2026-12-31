@@ -1194,6 +1194,37 @@ def _redacted_json(value: dict[str, Any]) -> str:
     return json.dumps(redact(value), ensure_ascii=False, separators=(",", ":"))
 
 
+async def schedule_notice_names(
+    reader: AsyncSession, runs: dict[int, int | None]
+) -> dict[int, str]:
+    """Read the public directory name of the reported run, or the definition itself."""
+    version = AutomationVersionModel
+    name = func.json_extract(version.script_json, "$.name")
+    names: dict[int, str] = {}
+    run_ids = [run for run in runs.values() if run is not None]
+    if run_ids:
+        run = AutomationRunModel
+        query = (
+            select(run.automation_id, run.id, name)
+            .join_from(run, version, version.id == run.version_id)
+            .where(run.id.in_(run_ids))
+        )
+        for identity, run_id, title in await reader.execute(query):
+            if title and runs.get(identity) == run_id:
+                names[identity] = title
+    definitions = [identity for identity, run in runs.items() if run is None]
+    if definitions:
+        current = (
+            select(AutomationModel.id, name)
+            .join(version, _latest_version_clause())
+            .where(AutomationModel.id.in_(definitions))
+        )
+        names.update(
+            (identity, title) for identity, title in await reader.execute(current) if title
+        )
+    return names
+
+
 async def failing_automations(reader: AsyncSession) -> list[dict[str, Any]]:
     """Live schedules whose definition failed or whose latest run did not succeed.
 
