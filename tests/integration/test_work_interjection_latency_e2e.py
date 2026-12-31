@@ -278,9 +278,21 @@ async def test_interjection_latency(database, tmp_path, monkeypatch, state, kind
             return all(any(f"回：{m}" in s for s in sends) for m in lab.markers)
 
         await _until(all_answered)
-        if not busy.done():
-            await asyncio.wait_for(busy, 20)
+        await asyncio.wait_for(busy, 20)
         lab.stamp("a_handle_returned")
+        # A may have yielded its lease to B. Returning from the first activation
+        # and delivering B's result do not mean the scheduler has resumed A yet.
+        expected_a_state = "waiting_external" if state == "parked" else "completed"
+
+        async def a_settled():
+            async with database.read_session() as reader:
+                return (
+                    await reader.scalar(select(work.c.state).where(work.c.id == lab.a_id))
+                    == expected_a_state
+                )
+
+        await _until(a_settled)
+        lab.stamp("a_settled")
         # Whatever the scheduler still starts for these events after A is recorded.
         await asyncio.sleep(1.0)
         lab.stamp("observation_ended")
@@ -314,7 +326,7 @@ async def test_interjection_latency(database, tmp_path, monkeypatch, state, kind
         assert set(facts["deliveries"].values()) == {1}, facts["deliveries"]
         if kind == "b_result":
             assert facts["seen_by"] == {"B 结果": "B"}
-        assert facts["a_state"] == ("waiting_external" if state == "parked" else "completed")
+        assert facts["a_state"] == expected_a_state
         if kind == "aside" and answer == "bare" and state != "parked":
             # W5-style decision point: the request where A's Main first saw the aside.
             _decision_point(f"aside_{state}_{scope}", lab.decisions[ASIDE])
