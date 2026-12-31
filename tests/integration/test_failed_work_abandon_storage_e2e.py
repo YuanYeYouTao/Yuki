@@ -56,7 +56,7 @@ Watchdog
 W1  near the cap the facts lack failed holders; below the threshold they are computed;
 W2  holders not ordered by ``held_bytes``; wrong bytes (a shared object counted as
     exclusive); inexact totals; more than five; no estimate wording (Q3, Q4);
-W3  a goal or free text reaches the facts, ``facts_json`` or the model request (Q1);
+W3  a goal reaches the persisted facts, or private request text reaches the report (Q1);
 W4  a tick changes any Work state/revision or ref;
 W5  observing takes the writer;
 W6  a failing holder query clears the storage issue or stops the check;
@@ -218,7 +218,7 @@ async def _expected_holders(database) -> dict[str, Any]:
     }
 
 
-async def _fail_by_turn(scene: Scene, key: str, goal: str) -> str:
+async def _fail_by_turn(scene: Scene, key: str, goal: str, *, request: str | None = None) -> str:
     """A real private turn: the task is registered, then the model rejects the request."""
     seen: list[Any] = []
 
@@ -230,7 +230,9 @@ async def _fail_by_turn(scene: Scene, key: str, goal: str) -> str:
 
     scene.ordinary = ordinary
     before = {row["id"] for row in await scene.rows(work)}
-    result = await scene.harness.processor.handle(scene.message(goal, key), MemorySender())
+    result = await scene.harness.processor.handle(
+        scene.message(request or goal, key), MemorySender()
+    )
     scene.ordinary = lambda request: "好"
     assert result.reason == "chat", result
     failed = [
@@ -381,9 +383,9 @@ async def _operations(database) -> int:
 
 async def test_failed_holders_are_told_and_the_owner_abandons_one(database, tmp_path, monkeypatch):
     scene = await Scene(database, tmp_path).build()
-    a = await _fail_by_turn(scene, "fa", "SECRET-GOAL-A 整理全年账单")
-    b = await _fail_by_turn(scene, "fb", "SECRET-GOAL-B 迁移照片")
-    c = await _fail_by_turn(scene, "fc", "SECRET-GOAL-C 写周报")
+    a = await _fail_by_turn(scene, "fa", "整理全年账单", request="SECRET-GOAL-A 整理全年账单")
+    b = await _fail_by_turn(scene, "fb", "迁移照片", request="SECRET-GOAL-B 迁移照片")
+    c = await _fail_by_turn(scene, "fc", "写周报", request="SECRET-GOAL-C 写周报")
     label = {a: "A", b: "B", c: "C"}
     # A live Work in the group conversation shares one of A's objects.
     live = str(uuid.uuid4())
@@ -493,11 +495,14 @@ async def test_failed_holders_are_told_and_the_owner_abandons_one(database, tmp_
     assert "估算" in facts["reclaim_note"] and "不保证" in facts["reclaim_note"]
     # The shared-with-live object is held by A but never exclusive to it.
     assert expected["exclusive"][a] < expected["held"][a]
-    # W3: no goal or failure text anywhere the facts go.
+    # W3: personal titles belong to the recipient's projection, never the stored facts.
+    titles = {a: "整理全年账单", b: "迁移照片", c: "写周报"}
+    assert {key: value["goal"] for key, value in context["watchdog"]["tasks"].items()} == titles
     _secret_free(context)
     async with database.read_session() as reader:
         stored = " ".join(await reader.scalars(select(watchdog_issues.c.facts_json)))
     _secret_free(stored)
+    assert all(title not in stored for title in titles.values())
     assert "SECRET-FAILURE" not in stored and "SECRET-FAILURE" not in json.dumps(context)
     assert len(calls) >= 1
     # W7: the notice turn only reported; nothing was managed by it.

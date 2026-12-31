@@ -77,6 +77,7 @@ from tests.support.fixed_contract_fixture import bind_main_contract
 from tests.support.runtime_execution import make_work_resumer
 from tests.support.social_identity_cases import social_env
 
+from yuki.application.watchdog import CONTENT
 from yuki.domain.messages import ChatRequest, ChatResponse
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
 from yuki.execution_trace.recorder import TraceRecorder
@@ -368,7 +369,8 @@ async def test_proactive_final_text_attempts_both_carry_the_hint(database, tmp_p
     hints = [_hint(request) for request in attempts]
     assert hints == [ordinary_hint, ordinary_hint], hints
     instructions = [request.messages[-1].content or "" for request in attempts]
-    assert all("用 send 告诉对方" in text for text in instructions), instructions
+    assert "send" in CONTENT
+    assert all(CONTENT in text for text in instructions), instructions
     rows = await _turn_rows(scene)
     assert rows == [
         {
