@@ -63,6 +63,7 @@ from yuki.identity.errors import CanonicalIdentityError, IgnoredBotMessage
 from yuki.identity.ingress import CanonicalIngressResolver, IngressPreAdmit
 from yuki.identity.readers import canonical_group_policy, canonical_private_policy
 from yuki.llm.base import LLMConfigurationError, LLMEmptyResponseError, LLMError
+from yuki.persistence.command_receipts import DuplicateCommandDelivery
 from yuki.persistence.database import Database, write_failure_committed, write_failure_phase
 from yuki.persistence.models import ConversationMediaItemModel
 from yuki.persistence.repositories import (
@@ -606,10 +607,16 @@ class MessageProcessor:
         if message.platform not in LOCAL_CLIENT_PLATFORMS and self._client_links.is_request(
             message
         ):
-            link_response = await self._client_links.execute(getattr(sender, "bot", None), message)
+            try:
+                link_response = await self._client_links.execute(
+                    getattr(sender, "bot", None), message, limiter=self._rate_limiter
+                )
+            except DuplicateCommandDelivery:
+                return ProcessResult(False, reason="duplicate_delivery")
+            if link_response is None:
+                return ProcessResult(False, reason="client_link")
             await sender.send(OutboundMessage(text=link_response))
-            result = ProcessResult(True, sent_messages=1, reason="client_link")
-            return result
+            return ProcessResult(True, sent_messages=1, reason="client_link")
         if self._group_recovery.is_enable_request(message):
             limited = await self._rate_limiter.check(
                 user_id=message.sender.user_id,
@@ -1207,6 +1214,8 @@ class MessageProcessor:
                     category=category,
                 )
                 if not rate.allowed:
+                    if category == "chat" and message.scope_type is ScopeType.GROUP:
+                        return ProcessResult(True, reason=f"{rate.scope}_rate_limited")
                     sent = await self._send_text(
                         message,
                         sender,
@@ -1836,13 +1845,16 @@ class MessageProcessor:
         event_key: str,
         started: float,
     ) -> ProcessResult:
-        """Cancel old work, acquire sorted scope gates, then delete in one DB transaction."""
+        """Serialize deletion with effects, retaining independently owned group Work."""
 
         if message.person_id is None:
             raise CanonicalIdentityError("no_person")
         scopes = await self._people.affected_conversation_scopes(message.person_id)
         for scope in scopes:
-            await self._turn_coordinator.cancel_interruptible(scope.key)
+            # Active group Work rechecks its own identity and sources inside
+            # the permit. A blanket cancellation loses unrelated paid responses.
+            if scope.scope_type is ScopeType.PRIVATE or not self._chat.work_is_active(scope.key):
+                await self._turn_coordinator.cancel_interruptible(scope.key)
         try:
             async with AsyncExitStack() as stack:
                 for scope in scopes:

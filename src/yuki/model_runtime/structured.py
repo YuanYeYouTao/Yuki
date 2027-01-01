@@ -204,17 +204,18 @@ class StructuredTaskRunner:
                 return decoded, response
             except StructuredTaskError as exc:
                 attempts = attempt + 1
+                diagnostic = (
+                    _reflection_diagnostic(exc, schema)
+                    if task == ModelTask.MEMORY_SELF_REFLECTION
+                    else exc.detail or "none"
+                )
                 if attempt >= validation_retries:
                     logger.warning(
                         "structured_task_validation_failed task=%s attempts=%d reason=%s detail=%s",
                         task.value,
                         attempts,
                         exc.reason_code,
-                        (
-                            "redacted"
-                            if task == ModelTask.MEMORY_SELF_REFLECTION
-                            else exc.detail or "none"
-                        ),
+                        diagnostic,
                     )
                     raise StructuredTaskError(
                         str(exc),
@@ -228,11 +229,7 @@ class StructuredTaskRunner:
                     task.value,
                     attempts,
                     exc.reason_code,
-                    (
-                        "redacted"
-                        if task == ModelTask.MEMORY_SELF_REFLECTION
-                        else exc.detail or "none"
-                    ),
+                    diagnostic,
                 )
                 messages = (
                     *base_messages,
@@ -302,6 +299,29 @@ def _decode_response[DecodedT: BaseModel](
 
 def _reject_json_constant(value: str) -> None:
     raise StructuredTaskError("nonfinite JSON number", reason_code="json_decode")
+
+
+def _reflection_diagnostic(error: StructuredTaskError, schema: dict[str, Any]) -> str:
+    """Render only schema-owned names and list indices. Repair details can contain memory."""
+    cause = error.__cause__
+    if not isinstance(cause, ValidationError):
+        return "redacted"
+    details = []
+    for item in cause.errors(include_url=False, include_context=False, include_input=False):
+        node = schema
+        path = []
+        for part in item["loc"]:
+            if "$ref" in node:
+                node = schema["$defs"][node["$ref"].rsplit("/", 1)[-1]]
+            if isinstance(part, int) and "items" in node:
+                node = node["items"]
+            elif part in node.get("properties", {}):
+                node = node["properties"][part]
+            else:
+                break
+            path.append(str(part))
+        details.append(f"{'.'.join(path) or '$'}:{item['type']}")
+    return ",".join(details)
 
 
 def _validation_error_detail(exc: ValidationError) -> str:

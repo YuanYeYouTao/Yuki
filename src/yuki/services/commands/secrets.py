@@ -17,14 +17,17 @@ from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.model_secrets import save_model_key
 from yuki.services.commands.results import Caller
 from yuki.services.management_tool import admin_actor
-from yuki.services.policies import CommandName, parse_message_command
-
-_MARKER = "/ai secret [内容已隐藏]"
+from yuki.services.policies import CommandName, pairing_argument, parse_message_command
 
 
-def _secret_text(message: InboundMessage) -> str | None:
+def _private_command(message: InboundMessage, *, historical: bool) -> tuple[str | None, str | None]:
     command, argument, _ = parse_message_command(message, "")
-    return argument if command is CommandName.SECRET else None
+    if command is CommandName.SECRET:
+        return "/ai secret [内容已隐藏]", None if historical else argument
+    # Only a fresh native message can redeem a code before chat admission.
+    if historical and pairing_argument(message):
+        return "/ai link [内容已隐藏]", None
+    return None, None
 
 
 def private_input(
@@ -38,20 +41,21 @@ def private_input(
             mentions=message.reply_mentions,
             segments=message.reply_segments,
         )
-        if _secret_text(quoted) is not None:
+        marker, _ = _private_command(quoted, historical=True)
+        if marker is not None:
             message = replace(
                 message,
-                reply_text=_MARKER,
+                reply_text=marker,
                 reply_segments=(),
                 reply_mentions=(),
                 reply_attachments=(),
             )
-    argument = _secret_text(message)
-    if argument is None:
+    marker, argument = _private_command(message, historical=edit)
+    if marker is None:
         return message, None
     return replace(
-        message, text=_MARKER, raw_text=_MARKER, segments=(), mentions=(), attachments=()
-    ), None if edit else argument
+        message, text=marker, raw_text=marker, segments=(), mentions=(), attachments=()
+    ), argument
 
 
 class SecretCommands:

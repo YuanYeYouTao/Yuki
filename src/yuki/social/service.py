@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -57,6 +59,7 @@ from yuki.identity.person_identity import (
 )
 from yuki.identity.routing import PresenceRouter, ResolvedSend, RouteSendError
 from yuki.llm.base import LLMEmptyResponseError
+from yuki.media.io import media_io
 from yuki.persistence import commit_hints
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.models import ChatEventModel
@@ -89,6 +92,7 @@ from yuki.social.repository import (
 
 if TYPE_CHECKING:
     from yuki.emoji.library import EmojiLibrary
+    from yuki.runtime.work_control import WorkControl
     from yuki.social.continuation import OriginalEntry
     from yuki.workspace.service import WorkspaceService
 
@@ -1283,7 +1287,8 @@ class SocialService:
     ) -> dict[str, Any]:
         while True:
             try:
-                return await self._execute(name, args, context)
+                with ExitStack() as resources:
+                    return await self._execute(name, args, context, resources)
             except MoveChanged:
                 # The plan transaction rolled back. Resolve the new destination
                 # outside the writer without changing the original operation.
@@ -1313,8 +1318,46 @@ class SocialService:
         async with self.database.read_session() as session:
             return await delivery_choice(session, capture.work_id, capture.effect_key, recipient)
 
+    def _open_attachment(
+        self,
+        resources: ExitStack,
+        artifact_id: str,
+        *,
+        original: dict[str, Any] | None = None,
+        as_file: bool = False,
+        emoji: bool = False,
+        mime_type: str | None = None,
+    ) -> tuple[dict[str, Any], TransportMedia]:
+        """Run in media_io. Hand the same pinned descriptor to the planned send."""
+        from yuki.services.native_media import image_extension
+
+        meta, stream = self.workspace_service.store.open_verified_blob(artifact_id)
+        resources.callback(stream.close)
+        if original is not None:
+            if (
+                not meta["immutable"]
+                or meta["sha256"] != original["version"]
+                or artifact_id != original["artifact_id"]
+            ):
+                raise SocialError("delivery_attachment_changed")
+            kind, name = original["attachment_kind"], original["filename"]
+        else:
+            if not meta["immutable"]:
+                raise SocialError("artifact_not_immutable")
+            image = emoji or (not as_file and image_extension(stream.read(16)) is not None)
+            stream.seek(0)
+            kind, name = ("image" if image else "file"), meta["name"]
+        return meta, TransportMedia(
+            kind,
+            stream,
+            name,
+            mime_type or meta.get("mime_type") or "application/octet-stream",
+            emoji,
+            verified=(os.fstat(stream.fileno()), meta["sha256"]),
+        )
+
     async def _execute(  # noqa: C901, PLR0912
-        self, name: str, args: dict[str, Any], context: SocialContext
+        self, name: str, args: dict[str, Any], context: SocialContext, resources: ExitStack
     ) -> dict[str, Any]:
         from yuki.social.source_keys import social_call_key
 
@@ -1486,37 +1529,23 @@ class SocialService:
                     }
                 artifact_id = UUID(published["artifact_id"])
             if artifact_id is not None:
-                from yuki.services.native_media import image_extension
-
-                metadata, artifact_bytes = await asyncio.to_thread(
-                    self.workspace_service.store.read_bytes, str(artifact_id)
-                )
-                if not metadata["immutable"]:
-                    raise SocialError("artifact_not_immutable")
-                # A selected sticker is always shown as one; otherwise real image
-                # bytes display as an image unless the model asked for a file.
-                attachment_kind = (
-                    "image"
-                    if context.deferred_emoji_id is not None
-                    or (not message.as_file and image_extension(artifact_bytes[:16]) is not None)
-                    else "file"
-                )
-                media = TransportMedia(
-                    attachment_kind,
-                    artifact_bytes,
-                    metadata["name"],
-                    (context.media_metadata or {}).get("mime_type")
-                    or metadata.get("mime_type")
-                    or "application/octet-stream",
-                    context.deferred_emoji_id is not None,
+                metadata, media = await media_io(
+                    lambda: self._open_attachment(
+                        resources,
+                        str(artifact_id),
+                        original=(prior.prepared or {}).get("artifact") if prior else None,
+                        as_file=message.as_file,
+                        emoji=context.deferred_emoji_id is not None,
+                        mime_type=(context.media_metadata or {}).get("mime_type"),
+                    )
                 )
                 ledger.append(
                     {
-                        "type": attachment_kind,
+                        "type": media.kind,
                         "data": {
                             "artifact_id": str(artifact_id),
-                            "name": metadata["name"],
-                            "filename": metadata["name"],
+                            "name": media.filename,
+                            "filename": media.filename,
                             "version": metadata["sha256"],
                             "size": metadata["size"],
                         },
@@ -1535,7 +1564,7 @@ class SocialService:
                     )
                     content = f"[表情: {tags}]" if tags else "[表情]"
                 else:
-                    content = content or f"[文件: {metadata['name']}]"
+                    content = content or f"[文件: {media.filename}]"
             transport = TransportMessage(prepared.message.text, mentions, reference, media)
         receipt = await self._send_message_sequence(
             args, context, target, route, transport, tuple(ledger), prior, known_event_id
@@ -1603,6 +1632,45 @@ class SocialService:
             return await self.emoji_delivery.replay(args, context)
         except SQLAlchemyError:
             return {"status": "unknown", "error": "emoji_projection_unavailable"}
+
+    @asynccontextmanager
+    async def _claim_writer(
+        self,
+        conversation_id: str,
+        work_id: str | None,
+        control: WorkControl | None,
+    ) -> AsyncIterator[AsyncSession]:
+        """The claim, not plan preparation, authorizes the native send.
+
+        A change to shared history can race with preparation. Recheck only
+        changed sources outside the writer, then claim under that revision.
+        """
+        from yuki.runtime.work_repository import TERMINAL, WorkConflict
+        from yuki.runtime.work_schema_v1 import work
+
+        while True:
+            async with self.database.immediate_session() as session:
+                if work_id is None:
+                    yield session
+                    return
+                revision = await session.scalar(
+                    select(CanonicalConversationModel.prompt_source_revision)
+                    .join(work, work.c.conversation_id == CanonicalConversationModel.id)
+                    .where(
+                        work.c.id == work_id,
+                        work.c.conversation_id == conversation_id,
+                        work.c.state.not_in(TERMINAL),
+                        work.c.generation == CanonicalConversationModel.generation,
+                    )
+                )
+                if revision is None:
+                    raise WorkConflict("social_work_dispatch_obsolete")
+                active = control.session if control is not None else None
+                if not active or not active.source_guard or active.source_revision == revision:
+                    yield session
+                    return
+            if not await active.source_guard.check(control):
+                raise WorkConflict("social_work_dispatch_obsolete")
 
     async def _effect(  # noqa: C901, PLR0912
         self,
@@ -1722,7 +1790,9 @@ class SocialService:
         claimed = False
         try:
             with model_detail("social_claim"):
-                async with self.database.immediate_session() as session:
+                async with self._claim_writer(
+                    context.conversation_id, capture.work_id if capture else None, work_control
+                ) as session:
                     await self._validate_person_context(context, session=session)
                     if dispatch_source is not None:
                         from yuki.social.delivery_source import validate_delivery
@@ -1741,25 +1811,8 @@ class SocialService:
                         await self.require_notification_recipient(
                             session, context, target.kind, str(target.id)
                         )
-                    if capture is not None:
-                        from yuki.runtime.work_repository import TERMINAL, WorkConflict
-                        from yuki.runtime.work_schema_v1 import work
-
-                        if work_control is not None and reservation is None:
-                            await work_control.repository._assert_lease(session, work_control.lease)
-                        active = await session.scalar(
-                            select(work.c.id).where(
-                                work.c.id == capture.work_id,
-                                work.c.conversation_id == context.conversation_id,
-                                work.c.state.not_in(TERMINAL),
-                                work.c.generation
-                                == select(CanonicalConversationModel.generation)
-                                .where(CanonicalConversationModel.id == context.conversation_id)
-                                .scalar_subquery(),
-                            )
-                        )
-                        if active is None:
-                            raise WorkConflict("social_work_dispatch_obsolete")
+                    if capture is not None and work_control is not None and reservation is None:
+                        await work_control.repository._assert_lease(session, work_control.lease)
                     await self._validate_self_context(context, session=session)
                     await self.check_target(
                         target,
@@ -2031,6 +2084,8 @@ class SocialService:
         transport_receipt = None
         transport_seconds = None
         try:
+            if action == "send" and params["message"].media is not None:
+                await params["message"].media.check_snapshot()
             self.router.validate_prepared_connection(route)
             dispatched = True
             operations = self.router.operations(route)
@@ -2077,6 +2132,7 @@ class SocialService:
 
                     sources_kept = content is None or await content_sources_retained(
                         session,
+                        plan_id=context.parent_operation_id or operation_id,
                         conversation_id=context.conversation_id,
                         target=target,
                         event_ids=(
@@ -2180,9 +2236,13 @@ class SocialService:
             if not isinstance(exc, Exception):
                 raise
         else:
-            if appended is not None and action == "send":
+            if appended is not None and transport_receipt is not None:
                 await record_confirmed_delivery(
-                    operation_id, appended.event.id, transport_seconds=transport_seconds
+                    operation_id,
+                    appended.event.id,
+                    transport_seconds=transport_seconds,
+                    image_encode_seconds=transport_receipt.image_encode_seconds,
+                    call_api_seconds=transport_receipt.call_api_seconds,
                 )
         return settlement.result()
 

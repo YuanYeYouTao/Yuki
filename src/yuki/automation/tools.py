@@ -137,7 +137,8 @@ class AutomationToolService:
                 result_cacheable=False,
                 description=(
                     "查看定时安排。不给 id 列出全部安排的摘要（含状态）；给 id 读取完整定义，"
-                    "history=true 读取它的历次运行与结果。完整定义只对创建者或超级管理员开放。"
+                    "history=true 读取它的历次运行与结果。"
+                    "详情只对创建者或超级管理员开放，群里只查本会话的详情。"
                 ),
                 parameters=_object_schema(
                     {
@@ -246,7 +247,7 @@ class AutomationToolService:
                 )
             automation_id = _automation_id(arguments)
             if operation == "get":
-                row = await self._service.require_manageable(automation_id, actor)
+                row = await self._service.require_readable(automation_id, actor)
                 return _result(data={**_record(row), **_script(row.script)})
             if operation == "update":
                 row = await self._service.update_task(

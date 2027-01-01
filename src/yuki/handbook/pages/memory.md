@@ -17,7 +17,8 @@ keywords: 记忆, 记住, 记得吗, 忘了, 你记得我什么, 改一下记忆
 
 ## 用命令管理
 
-- 看列表：`/ai memory list`。加一条：`/ai memory add <内容>`。
+- 在私聊里用 `/ai memory list` 看列表。按编号查正文、证据或历史也只在私聊返回。
+- 用 `/ai memory add <内容>` 加一条。在群里修改记忆时，回执不会重复旧内容。
 - 改和删：`/ai memory update|delete|correct|invalidate|restore <ID>`。改内容的要在后面写新内容。
 - 看来历：`/ai memory show|explain|evidence|history <ID>`。
 - 看互相矛盾的：`/ai memory conflicts`。

@@ -37,6 +37,9 @@
   本地账本路由在原子写入事件和回执后记录同样的关联，没有远端传输计时。查询或重放不补录。
   远端的 `transport_seconds` 记录该段原始 `operations.send` 调用的单调计时，包含适配器处理和等待回执，
   已计入整轮 `social_transport_seconds`。段间等待和本地结算另计，缺失时不推算。
+  OneBot 的 `call_api_seconds` 覆盖调用 `bot.call_api` 到返回的时间，图片另有
+  `image_encode_seconds` 记录 `image_file` 的完整耗时，含读取、排队和编码。两者都包含在
+  `transport_seconds` 内，不能据此区分网关内部处理和平台网络耗时。可在 `trace` 的送达步骤详情中查看。
   跨会话投递分别保留原轮次和目标事件。关联写入失败不降级成功，不补发，旧记录不回填。
 
 ## 内容、生命周期与失败

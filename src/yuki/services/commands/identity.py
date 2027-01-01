@@ -125,7 +125,10 @@ class IdentityAdminCommands:
             return result_view(result, changed("人物归属", person, target, undo=IRREVERSIBLE))
         command, _ = await self._prepare(caller, {}, None)
         result = await identity_ops.forget_person(caller.person, person, command.request_id.text)
-        return result_view(result, changed("人物数据", "保留", "已删除", undo=IRREVERSIBLE))
+        return result_view(
+            result,
+            changed("人物数据及关联任务", "保留", "已删除，群内无关任务保留", undo=IRREVERSIBLE),
+        )
 
     async def _named(self, caller: Caller, person: str) -> str:
         row = await self.queries.person(caller.person, person)
@@ -164,6 +167,8 @@ class IdentityAdminCommands:
             f"{who}的数据会全部删除：聊天消息 {counts['messages']} 条、"
             f"记忆 {counts['memories']} 条，"
             "以及人物资料、账号绑定、群成员关系、偏好和任务。"
+            "范围包括合并过的人物。直接使用这些消息的任务及其父子任务也会删除，"
+            "群内无关任务会保留。"
         )
 
     @staticmethod

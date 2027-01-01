@@ -10,6 +10,7 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
+from io import BufferedReader
 from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -218,6 +219,24 @@ class WorkspaceStore:
             # The open FD pins the selected immutable blob after releasing SQLite.
             resources.pop_all()
             return metadata, stream
+
+    def open_verified_blob(self, artifact_id: str) -> tuple[dict[str, Any], BinaryIO]:
+        """Verify the pinned blob outside SQLite and rewind it for its caller."""
+        metadata, stream = self.open_blob(artifact_id)
+        try:
+            original = os.fstat(stream.fileno())
+            if (
+                original.st_size != metadata["size"]
+                or hashlib.file_digest(cast(BufferedReader, stream), "sha256").hexdigest()
+                != metadata["sha256"]
+                or os.fstat(stream.fileno()).st_mtime_ns != original.st_mtime_ns
+            ):
+                raise WorkspaceError("artifact_corrupt")
+            stream.seek(0)
+            return metadata, stream
+        except BaseException:
+            stream.close()
+            raise
 
     def read_bytes(
         self, artifact_id: str, *, max_bytes: int | None = None

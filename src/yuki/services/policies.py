@@ -112,6 +112,14 @@ def message_command_text(message: InboundMessage, ai_prefix: str = "") -> str:
     return message.text
 
 
+def pairing_argument(message: InboundMessage) -> str | None:
+    """An empty argument requests issuance. None denotes a different message."""
+    parts = message_command_text(message).strip().split(maxsplit=2)
+    if len(parts) >= 2 and parts[0].casefold() == "/ai" and parts[1].casefold() == "link":
+        return parts[2] if len(parts) == 3 else ""
+    return None
+
+
 def parse_message_command(
     message: InboundMessage, ai_prefix: str
 ) -> tuple[CommandName | None, str, bool]:

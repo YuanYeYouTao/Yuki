@@ -278,6 +278,15 @@ class AutomationService:
         assert row is not None
         return row
 
+    async def require_readable(self, automation_id: int, actor: ToolActor) -> AutomationRecord:
+        """A group turn may see the original conversation's definition and run results."""
+        row = await self.require_manageable(automation_id, actor)
+        if actor.group_id is not None and (
+            not actor.conversation_id or actor.conversation_id != row.canonical_conversation_id
+        ):
+            raise PermissionError("其他会话的安排详情请在私聊中查阅")
+        return row
+
     async def _manageable_row(
         self,
         automation_id: int,
@@ -402,7 +411,7 @@ class AutomationService:
     async def history(
         self, automation_id: int, *, actor: ToolActor, limit: int = 20, offset: int = 0
     ) -> tuple[AutomationRecord, tuple[AutomationRunRecord, ...]]:
-        row = await self.require_manageable(automation_id, actor)
+        row = await self.require_readable(automation_id, actor)
         from yuki.automation.run_delivery import read_run_deliveries
 
         runs = await self._repository.run_history(automation_id, limit=limit, offset=offset)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from sqlalchemy import case, func, select
+from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -73,6 +73,7 @@ class ResourceCleanupPreparation:
     tasks: tuple[TaskResourceSource, ...]
     work_sources: tuple[tuple[Any, ...], ...]
     conversation_sources: tuple[tuple[Any, ...], ...]
+    additional_request_ids: tuple[str, ...] = ()
 
     @property
     def request_ids(self) -> tuple[str, ...]:
@@ -89,13 +90,16 @@ class ResourceCleanupPreparation:
         *,
         conversation_ids: tuple[str, ...] = (),
         work_ids: tuple[str, ...] | None = None,
+        additional_request_ids: tuple[str, ...] = (),
     ) -> ResourceCleanupPreparation:
         task = SandboxTaskRunModel
-        task_scope = (
+        task_scope: ColumnElement[bool] = (
             task.source_conversation_id.in_(conversation_ids)
             if work_ids is None
             else func.json_extract(task.source_json, "$.work_id").in_(work_ids)
         )
+        if additional_request_ids:
+            task_scope = task_scope | task.request_id.in_(additional_request_ids)
         external = func.json_extract(task.progress_json, "$.kind").in_(
             ("external_agent", "acp_prompt")
         )
@@ -167,13 +171,18 @@ class ResourceCleanupPreparation:
                 .order_by(conversation.id)
             )
         )
-        return cls(scopes, work_ids, tasks, work_sources, conversation_sources)
+        return cls(
+            scopes, work_ids, tasks, work_sources, conversation_sources, additional_request_ids
+        )
 
     async def validate(self, session: AsyncSession) -> None:
         """Recheck exact current closure/identities using narrow SQL projections."""
         self.verify(
             await self.prepare(
-                session, conversation_ids=self.conversation_ids, work_ids=self.work_ids
+                session,
+                conversation_ids=self.conversation_ids,
+                work_ids=self.work_ids,
+                additional_request_ids=self.additional_request_ids,
             )
         )
 

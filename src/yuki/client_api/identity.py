@@ -80,7 +80,7 @@ def request_message_key(
 class AccountClaimPreparation:
     code_id: str
     person_id: str
-    old_binding: tuple[str, str] | None
+    old_binding: tuple[str, str, str] | None
     merge: PersonMergePreparation | None
     request_id: str
 
@@ -318,6 +318,7 @@ class ClientIdentityService:
         source: str,
         request_id: str,
         source_binding_id: str | None = None,
+        ingress_fingerprint: str | None = None,
         trigger_message_id: str = "",
         principal: ClientPrincipal | None = None,
         purpose: CredentialPurpose = "chat",
@@ -366,6 +367,7 @@ class ClientIdentityService:
             payload_hash=bound,
             result=result,
             trigger_message_id=trigger_message_id,
+            ingress_fingerprint=ingress_fingerprint,
             request_person_id=principal.request_person_id if principal is not None else None,
             request_conversation_id=(
                 principal.request_conversation_id if principal is not None else None
@@ -738,15 +740,17 @@ class ClientIdentityService:
         return {**result, "replay": False}
 
     async def issue_for_account(
-        self, *, platform: str, account: str, message_id: str, session: AsyncSession | None = None
+        self,
+        session: AsyncSession,
+        *,
+        platform: str,
+        account: str,
+        binding_id: str,
+        message_id: str,
+        ingress_fingerprint: str | None,
     ) -> dict[str, Any]:
-        if session is None:
-            async with self.database.immediate_session() as writer:
-                return await self.issue_for_account(
-                    platform=platform, account=account, message_id=message_id, session=writer
-                )
         binding = await find_identity_binding(session, account, platform=platform)
-        if binding is None or binding.status != "active":
+        if binding is None or binding.status != "active" or binding.id != binding_id:
             raise ClientError("unauthenticated")
         return await self._issue_code(
             session,
@@ -756,6 +760,7 @@ class ClientIdentityService:
             request_id=str(uuid4()),
             source_binding_id=binding.id,
             trigger_message_id=message_id,
+            ingress_fingerprint=ingress_fingerprint,
         )
 
     async def prepare_account_claim(
@@ -784,7 +789,7 @@ class ClientIdentityService:
         return AccountClaimPreparation(
             code_id=code.id,
             person_id=code.person_id,
-            old_binding=(old.id, old.person_id) if old is not None else None,
+            old_binding=(old.id, old.person_id, old.status) if old is not None else None,
             merge=await prepare_person_merge(session, old.person_id, code.person_id)
             if old is not None
             else None,
@@ -801,6 +806,7 @@ class ClientIdentityService:
         message_id: str,
         session: AsyncSession | None = None,
         prepared: AccountClaimPreparation | None = None,
+        ingress_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         if session is None:
             request_id = str(uuid4())
@@ -818,6 +824,7 @@ class ClientIdentityService:
                             message_id=message_id,
                             session=writer,
                             prepared=prepared,
+                            ingress_fingerprint=ingress_fingerprint,
                         )
                 except PersonMergePreparationChanged as exc:
                     if write_failure_committed(exc) is not False:
@@ -831,12 +838,13 @@ class ClientIdentityService:
         if platform in {APP_PLATFORM, ACP_PLATFORM} or presence is not None:
             raise ClientError("precondition_failed")
         old = await find_identity_binding(session, account, platform=platform)
-        if (code.id, code.person_id, (old.id, old.person_id) if old else None) != (
+        if (code.id, code.person_id, (old.id, old.person_id, old.status) if old else None) != (
             prepared.code_id,
             prepared.person_id,
             prepared.old_binding,
         ):
-            raise PersonMergePreparationChanged()
+            # A different account assignment cannot inherit this possession proof.
+            raise ClientError("precondition_failed")
         merged = old is not None and not await same_person_id(
             session, old.person_id, code.person_id
         )
@@ -885,5 +893,6 @@ class ClientIdentityService:
             resource_id=binding.id,
             result=result,
             trigger_message_id=message_id,
+            ingress_fingerprint=ingress_fingerprint,
         )
         return result

@@ -1800,18 +1800,38 @@ class WorkRepository:
 
     @staticmethod
     async def purge_scope(session: AsyncSession, conversation_id: str) -> None:
-        """Privacy cleanup runs in the canonical deletion transaction.
+        """Remove a whole Conversation, including its foreground and lease."""
+        identities = tuple(
+            await session.scalars(
+                select(work.c.id).where(work.c.conversation_id == conversation_id)
+            )
+        )
+        await WorkRepository.purge_private_material(
+            session,
+            projection_ids=(conversation_id,),
+            work_ids=identities,
+            retired_scopes=(conversation_id,),
+            input_ids=(),
+        )
 
-        Affected group work can contain the deleted person's quoted content too,
-        so discard its snapshots instead of trying to redact model projections.
-        """
+    @staticmethod
+    async def purge_private_material(
+        session: AsyncSession,
+        *,
+        projection_ids: tuple[str, ...],
+        work_ids: tuple[str, ...],
+        retired_scopes: tuple[str, ...],
+        input_ids: tuple[int, ...],
+    ) -> None:
+        """Discard shared projections separately from their actual Work owners."""
         from yuki.conversation.observation_models import ContextObservationModel
+        from yuki.runtime.protocol_erasure import release_private_refs
         from yuki.runtime.protocol_schema import refs as protocol_refs
         from yuki.tool_results.schema import artifact_refs
 
-        identities = select(work.c.id).where(work.c.conversation_id == conversation_id)
+        identities = select(func.json_each(json.dumps(work_ids)).table_valued("value").c.value)
         observation_ids = select(ContextObservationModel.id).where(
-            ContextObservationModel.conversation_id == conversation_id
+            ContextObservationModel.conversation_id.in_(projection_ids)
         )
         await session.execute(
             delete(artifact_refs).where(
@@ -1827,10 +1847,10 @@ class WorkRepository:
         )
         await session.execute(
             delete(ContextObservationModel).where(
-                ContextObservationModel.conversation_id == conversation_id
+                ContextObservationModel.conversation_id.in_(projection_ids)
             )
         )
-        await session.execute(delete(protocol_refs).where(protocol_refs.c.work_id.in_(identities)))
+        await release_private_refs(session, protocol_refs.c.work_id.in_(identities))
         from yuki.persistence.models import ToolArtifactModel
 
         await session.execute(
@@ -1841,7 +1861,17 @@ class WorkRepository:
         await session.execute(delete(journal).where(journal.c.work_id.in_(identities)))
         await session.execute(delete(waits).where(waits.c.work_id.in_(identities)))
         await session.execute(delete(effects).where(effects.c.work_id.in_(identities)))
-        await session.execute(delete(inputs).where(inputs.c.conversation_id == conversation_id))
+        await session.execute(
+            delete(inputs).where(
+                or_(
+                    inputs.c.work_id.in_(identities),
+                    inputs.c.conversation_id.in_(retired_scopes),
+                    inputs.c.id.in_(
+                        select(func.json_each(json.dumps(input_ids)).table_valued("value").c.value)
+                    ),
+                )
+            )
+        )
         await session.execute(delete(children).where(children.c.work_id.in_(identities)))
         # Owner tables that reference runtime_work with RESTRICT are retired in
         # this same privacy transaction first: a live Job is cancelled (never
@@ -1860,9 +1890,7 @@ class WorkRepository:
             update(owner_jobs).where(owner_jobs.c.work_id.in_(identities)).values(work_id=None)
         )
         await session.execute(
-            update(work)
-            .where(work.c.conversation_id == conversation_id)
-            .values(parent_work_id=None)
+            update(work).where(work.c.id.in_(identities)).values(parent_work_id=None)
         )
         # Deleting the Work cascades its media references; only blobs they held can
         # become unreferenced here.
@@ -1871,7 +1899,7 @@ class WorkRepository:
                 select(media_refs.c.sha256).where(media_refs.c.work_id.in_(identities)).distinct()
             )
         )
-        await session.execute(delete(work).where(work.c.conversation_id == conversation_id))
+        await session.execute(delete(work).where(work.c.id.in_(identities)))
         await session.execute(
             delete(media).where(
                 media.c.sha256.in_(
@@ -1880,7 +1908,7 @@ class WorkRepository:
                 media.c.sha256.not_in(select(media_refs.c.sha256)),
             )
         )
-        await session.execute(delete(scope).where(scope.c.conversation_id == conversation_id))
+        await session.execute(delete(scope).where(scope.c.conversation_id.in_(retired_scopes)))
 
     async def confirm_child_completion(self, request_id: str) -> bool:
         """Confirm the original model's receipt and retire only its duplicate wakeup."""
@@ -2641,7 +2669,22 @@ class WorkRepository:
                 ),
                 func.json_extract(effects.c.receipt_json, "$.invocation.version") == 1,
                 func.json_extract(effects.c.receipt_json, "$.invocation.dispatch_started") == 1,
-                or_(prior.is_(None), prior == reference),
+                # Erasure may retire this exact pending call after dispatch
+                # preparation began. Do not bind new arguments from it after
+                # that point. Existing physical receipts still settle by ID.
+                or_(
+                    prior == reference,
+                    and_(
+                        prior.is_(None),
+                        ~select(journal.c.work_id)
+                        .where(
+                            journal.c.work_id == identity,
+                            func.json_extract(journal.c.payload_json, "$.format")
+                            == "source_changed",
+                        )
+                        .exists(),
+                    ),
+                ),
             )
             .values(
                 receipt_json=func.json_set(

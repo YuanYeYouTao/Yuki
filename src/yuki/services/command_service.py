@@ -159,7 +159,8 @@ class CommandService:
             principal.principal_id.text, self._external_agents
         )
         return CommandExecution(
-            "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
+            "已彻底删除你和合并到一起的人物资料、记忆、成员关系、聊天记录及关联任务。"
+            "群内无关任务已保留。"
             if deleted
             else "没有找到与你当前人物关联的数据。",
             record_reply=False,

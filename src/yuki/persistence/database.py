@@ -356,8 +356,16 @@ class Database:
             return False
 
     @asynccontextmanager
-    async def immediate_session(self) -> AsyncIterator[AsyncSession]:  # noqa: C901, PLR0912
-        """Admit one writer before checkout; release only after its actual exit."""
+    async def immediate_session(  # noqa: C901, PLR0912
+        self, *, snapshot: AsyncSession | None = None
+    ) -> AsyncIterator[AsyncSession]:
+        """Admit one writer before checkout; release only after its actual exit.
+
+        A caller promoting its live read_session already owns the connection
+        and BEGIN. Its first real write upgrades that same WAL snapshot, or
+        SQLite rejects a stale read with SQLITE_BUSY_SNAPSHOT. This consumes the
+        reader. Never retry a body here: the caller owns its domain receipts.
+        """
         started = time.monotonic()
         committed = False
         changed = True
@@ -367,7 +375,7 @@ class Database:
             self._record_timing("writer_admission_wait", time.monotonic() - started)
             if not self.writer_available:
                 raise RuntimeError("database_writer_unavailable") from self._writer_failure
-            session = self._sessions()
+            session = snapshot if snapshot is not None else self._sessions()
             driver: SQLiteConnection | None = None
             phase = "begin"
             connection_started = time.monotonic()
@@ -387,7 +395,7 @@ class Database:
                     raise cancellation
                 changes_before = driver.total_changes if driver is not None else None
                 transaction_started = time.monotonic()
-                if self.url.startswith("sqlite+"):
+                if snapshot is None and self.url.startswith("sqlite+"):
                     await session.execute(text("BEGIN IMMEDIATE"))
                 phase = "execute"
                 yield session

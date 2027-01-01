@@ -11,6 +11,7 @@ from operator import itemgetter
 from typing import Any
 
 from nonebot.adapters.onebot.v11 import (
+    ActionFailed,
     Bot,
     GroupMessageEvent,
     Message,
@@ -59,6 +60,7 @@ DEFAULT_MAX_PRIVATE_TARGETS = 50
 class _CatchupTarget:
     scope_type: ScopeType
     external_id: str
+    target_id: str
     generation_floor: datetime | None
     space_id: str | None = None
 
@@ -97,19 +99,19 @@ def _normalize_timestamp(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
-def _extract_history_items(payload: object) -> list[dict[str, Any]]:
-    if isinstance(payload, list):
-        return [item for item in payload if isinstance(item, dict)]
+def _extract_history_items(payload: object) -> list[dict[str, Any]] | None:
+    """An explicit empty list closes a gap. An unreadable page cannot."""
     if isinstance(payload, dict):
         for key in ("messages", "message_list", "list", "data"):
             candidate = payload.get(key)
-            if isinstance(candidate, list):
-                return [item for item in candidate if isinstance(item, dict)]
             if isinstance(candidate, dict):
-                nested = candidate.get("messages") or candidate.get("list")
-                if isinstance(nested, list):
-                    return [item for item in nested if isinstance(item, dict)]
-    return []
+                candidate = candidate.get("messages", candidate.get("list"))
+            if isinstance(candidate, list):
+                payload = candidate
+                break
+    if isinstance(payload, list) and all(isinstance(item, dict) for item in payload):
+        return payload
+    return None
 
 
 def _parse_int_field(value: object) -> int | None:
@@ -392,14 +394,23 @@ class OneBotReconnectCatchup:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            code = exc.info.get("retcode") if isinstance(exc, ActionFailed) else None
             logger.warning(
-                "onebot_catchup_fetch_failed scope=%s target=%s category=%s",
+                "onebot_catchup_fetch_failed scope=%s target=%s category=%s retcode=%s",
                 target.scope_type.value,
-                target.external_id,
+                target.target_id,
                 type(exc).__name__,
+                code if type(code) is int else "unknown",
             )
             return None
-        return _extract_history_items(payload)
+        items = _extract_history_items(payload)
+        if items is None:
+            logger.warning(
+                "onebot_catchup_fetch_failed scope=%s target=%s category=invalid_history",
+                target.scope_type.value,
+                target.target_id,
+            )
+        return items
 
     async def _process_target(
         self,
@@ -619,6 +630,7 @@ class OneBotReconnectCatchup:
                         _CatchupTarget(
                             scope_type=ScopeType.PRIVATE,
                             external_id=peer_id,
+                            target_id=conv_id,
                             generation_floor=floor,
                         )
                     )
@@ -668,6 +680,7 @@ class OneBotReconnectCatchup:
                     _CatchupTarget(
                         scope_type=ScopeType.GROUP,
                         external_id=external_group_id,
+                        target_id=binding_id,
                         space_id=space_id,
                         generation_floor=floor,
                     )

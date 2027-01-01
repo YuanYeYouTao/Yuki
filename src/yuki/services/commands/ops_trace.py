@@ -493,6 +493,8 @@ class TraceReader:
                 "exclusive_seconds",
                 "http_seconds",
                 "transport_seconds",
+                "image_encode_seconds",
+                "call_api_seconds",
                 "nested_seconds",
                 "prompt_tokens",
                 "completion_tokens",

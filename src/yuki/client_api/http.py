@@ -1,13 +1,14 @@
 """Personal-device HTTP boundary; caller identity comes only from the token."""
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, WebSocket
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import UUID4, BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from starlette.background import BackgroundTask
 
@@ -101,6 +102,7 @@ from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
 from yuki.external_agents.service import CONNECTOR_PROTOCOL
 from yuki.identity.credentials import CredentialPurpose
+from yuki.media.io import media_io
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +229,31 @@ class ComputerSnapshotBody(ComputerRequest):
 class ComputerRestoreBody(ComputerRequest):
     snapshot_id: UUID4
     confirm_active_work: bool = Field(default=False, strict=True)
+
+
+async def _download_resources() -> AsyncIterator[ExitStack]:
+    # Request lifetime includes digest checks, response headers, body and disconnects.
+    with ExitStack() as resources:
+        yield resources
+
+
+def _download_response(
+    metadata: dict[str, Any], read: Callable[[int], bytes], headers: dict[str, str]
+) -> StreamingResponse:
+    async def chunks() -> AsyncIterator[bytes]:
+        while chunk := await media_io(read, FileResponse.chunk_size):
+            yield chunk
+
+    return StreamingResponse(
+        chunks(),
+        media_type="application/octet-stream",
+        headers={
+            "ETag": f'"{metadata["sha256"]}"',
+            "Content-Length": str(metadata["size"]),
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(metadata['name'])}",
+            **headers,
+        },
+    )
 
 
 def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  # noqa: C901
@@ -560,17 +587,14 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
         return {"data": await files().list(actor, cursor, limit, kind)}
 
     @router.get("/artifacts/{identity}")
-    async def artifact(identity: UUID, actor: Actor, version: str) -> Response:
-        metadata, content = await files().artifact(actor, str(identity), version)
-        return Response(
-            content,
-            media_type="application/octet-stream",
-            headers={
-                "ETag": f'"{metadata["sha256"]}"',
-                "X-Yuki-Sha256": metadata["sha256"],
-                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(metadata['name'])}",
-            },
-        )
+    async def artifact(
+        identity: UUID,
+        actor: Actor,
+        version: str,
+        resources: Annotated[ExitStack, Depends(_download_resources)],
+    ) -> Response:
+        metadata, read = await files().artifact(actor, str(identity), version, resources)
+        return _download_response(metadata, read, {"X-Yuki-Sha256": metadata["sha256"]})
 
     @router.get("/home", response_model=Envelope[Home], response_model_exclude_unset=True)
     async def home(actor: Actor, works: Literal["active"] | None = None) -> Any:
@@ -578,24 +602,17 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
 
     @router.get("/conversations/{identity}/events/{event_id}/attachments/{attachment_index}")
     async def attachment(
-        identity: UUID4, event_id: int, attachment_index: int, actor: Actor
+        identity: UUID4,
+        event_id: int,
+        attachment_index: int,
+        actor: Actor,
+        resources: Annotated[ExitStack, Depends(_download_resources)],
     ) -> Response:
-        metadata, content = await files().attachment(
-            actor, str(identity), event_id, attachment_index
+        metadata, read = await files().attachment(
+            actor, str(identity), event_id, attachment_index, resources
         )
-        return Response(
-            content,
-            media_type="application/octet-stream",
-            headers={
-                "ETag": f'"{metadata["sha256"]}"',
-                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(metadata['name'])}",
-                **(
-                    {"X-Yuki-Expires-At": metadata["expires_at"]}
-                    if metadata.get("expires_at") is not None
-                    else {}
-                ),
-            },
-        )
+        expires = metadata["expires_at"]
+        return _download_response(metadata, read, {"X-Yuki-Expires-At": expires} if expires else {})
 
     @router.get(
         "/conversations/{identity}/events",

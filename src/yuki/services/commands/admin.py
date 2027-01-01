@@ -132,10 +132,7 @@ class AdminChatCommands:
             )
         if command.who == "superuser" and not caller.superuser:
             raise CommandRefused("superuser_required", f"“{name}”只限超级管理员。")
-        if command.private and caller.actor.space_id is not None:
-            raise CommandRefused(
-                "private_chat_required", f"“{name}”的结果含私人内容，只在私聊里返回。"
-            )
+        parsed.check_audience(group=caller.actor.space_id is not None)
 
     async def answer(self, line: str, caller: Caller, *, ask: Ask | None = None) -> Any:
         """Run one command line; a refusal is raised with the text the caller reads."""

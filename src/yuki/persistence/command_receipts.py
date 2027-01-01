@@ -175,12 +175,28 @@ def run_operation(
     )
 
 
+class DuplicateCommandDelivery(Exception):
+    """The same pre-chat input has a committed operation receipt."""
+
+
 class CommandReceiptRepository:
     """Persist and read command outcomes in the caller's original transaction."""
 
     def __init__(self, database: Database) -> None:
         self._database = database
         self._after_audit_flush: Callable[[], None] | None = None
+
+    @staticmethod
+    async def require_new_delivery(session: AsyncSession, ingress_fingerprint: str | None) -> None:
+        """Pre-chat inputs have no chat event. Only the receipt proves execution."""
+        if ingress_fingerprint is None:
+            return
+        receipt = ControlCommandReceiptModel
+        previous = await session.scalar(
+            select(receipt.id).where(receipt.ingress_fingerprint == ingress_fingerprint)
+        )
+        if previous is not None:
+            raise DuplicateCommandDelivery
 
     async def record_personal_command(
         self,
@@ -195,6 +211,7 @@ class CommandReceiptRepository:
         payload_hash: str,
         resource_id: str,
         result: Mapping[str, JsonValue],
+        ingress_fingerprint: str | None = None,
         trigger_message_id: str = "",
         conversation_key: str = "",
         problem_code: str | None = None,
@@ -228,6 +245,7 @@ class CommandReceiptRepository:
         session.add(audit)
         await session.flush()
         receipt = ControlCommandReceiptModel(
+            ingress_fingerprint=ingress_fingerprint,
             principal_id=principal_id,
             request_id=request_id,
             request_person_id=request_person_id,

@@ -79,7 +79,19 @@ async def capture_source(database: Database, context: SocialContext) -> dict[str
             if work_id is not None
             else None
         )
+    # A split plan or deferred illustration can outlive this activation. Keep
+    # only its actual event references and public summary interval, never text.
+    history: dict[str, Any] = {}
+    if control is not None and control.session and control.session.source_guard:
+        guard = control.session.source_guard
+        history["source_event_ids"] = sorted(
+            set(guard.version.visible_event_ids).union(guard.additional_events)
+        )
+        if guard.version.selected_summary_text:
+            history["starts_after_event_id"] = guard.version.starts_after_event_id
+            history["summary_coverage"] = guard.version.selected_summary_coverage
     return {
+        **history,
         "context": original,
         "effect_key": capture.effect_key if capture is not None else None,
         "generation": control.lease.generation if control is not None else conversation.generation,
