@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
+from datetime import UTC, datetime
 
 import httpx
 
@@ -53,7 +55,30 @@ def provider_error_details(response: httpx.Response, error: object) -> dict[str,
     request_id = response.headers.get("x-request-id", "")
     if _IDENTIFIER.fullmatch(request_id):
         details["request_id"] = request_id
+    if header := response.headers.get("retry-after"):
+        delay = _retry_delay(header)
+        if delay is not None:
+            details["retry_after_seconds"] = delay
     return details
+
+
+def _retry_delay(value: str) -> float | None:
+    """RFC 9110 §§ 5.6.7, 10.2.3: delay-seconds or one of the three HTTP dates."""
+    value = value.strip(" \t")
+    if value.isascii() and value.isdecimal():
+        delay = float(value)
+        return delay if math.isfinite(delay) else None
+    for syntax in (
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %d %H:%M:%S %Y",
+    ):
+        try:
+            date = datetime.strptime(value, syntax).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        return max(0.0, (date - datetime.now(UTC)).total_seconds())
+    return None
 
 
 def check_provider_response(response: httpx.Response) -> None:
@@ -66,12 +91,6 @@ def check_provider_response(response: httpx.Response) -> None:
     details = provider_error_details(
         response, body.get("error") if isinstance(body, dict) else None
     )
-    try:
-        delay = float(response.headers.get("retry-after", "0"))
-        if 0 < delay <= 86400:
-            details["retry_after_seconds"] = delay
-    except ValueError:
-        pass
     category = (
         # A gateway timeout may have reached the model and been billed: outcome unknown.
         LLMUnavailableError

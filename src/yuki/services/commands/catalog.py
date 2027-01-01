@@ -101,7 +101,7 @@ MODEL = Family(
     "model",
     "模型：配置、思考档位、切换、备用、试连、用量",
     (
-        Command("show", "主模型、各用途、备用顺序和思考设置", who="everyone"),
+        Command("show", "主模型、各用途、备用顺序、最近成功的主备和思考设置", who="everyone"),
         Command("list", "已有配置、协议、思考开关和档位", who="everyone"),
         Command(
             "keys",
@@ -328,9 +328,10 @@ MODEL = Family(
         Command("rollback", "撤回上一次切换，不请求模型", changes=True),
         Command(
             "test",
-            "带工具真实请求一次，可能收费，不改配置",
-            "<模型配置名>",
-            "deepseek_flash",
+            "试连一个或多个聊天配置，每项带工具真实请求一次，可能收费，不改配置",
+            "<模型配置名…>",
+            "deepseek_flash gemini_main",
+            "model show 查配置名。多项并行试连，按指定顺序逐项返回。",
             message_only=True,
             ordered=True,
         ),

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 from yuki.admin.authority.commands import ControlResult
 from yuki.admin.operations.model_profiles import ProfileEdit, deletable, thinking_parameters
@@ -22,6 +22,7 @@ from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.search_routes import search_consumers
 from yuki.services.commands.catalog import CommandRefused, UsageProblem, near
 from yuki.services.commands.confirmation import Confirmable
+from yuki.services.commands.lookup import Entry, entry
 from yuki.services.commands.model_auxiliary import auxiliary, profile_search
 from yuki.services.commands.model_discovery import discover_models
 from yuki.services.commands.model_images import image_status
@@ -31,6 +32,7 @@ from yuki.services.commands.provider_input import apply_changes, inventory
 from yuki.services.commands.results import Caller, changed, result_view
 
 if TYPE_CHECKING:
+    from yuki.admin.config_service import RuntimeConfigService
     from yuki.admin.operations.models import ModelOperations
     from yuki.model_runtime.executor import TaskModelExecutor
 
@@ -43,10 +45,36 @@ class ModelCommands:
         operations: ModelOperations,
         executor: TaskModelExecutor,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
+        runtime_config: RuntimeConfigService,
     ) -> None:
         self._settings = settings
         self._model_invocations = invocations
         self._operations, self._executor, self._tools = operations, executor, tools
+        self._runtime_config = runtime_config
+
+    async def entries(self, caller: Caller) -> list[Entry]:
+        """Use the same public names as model show, including after a hot reload."""
+        catalog = self._executor.router.catalog
+        required = catalog.routes[ModelTask.CHAT_AGENT].required_capabilities
+        found = []
+        for name, profile in catalog.profiles.items():
+            model = catalog.public_model(name)
+            actions = []
+            if caller.superuser:
+                actions.append(f"model inspect {name}")
+                if required <= profile.capabilities and caller.actor.trigger_event_id is not None:
+                    actions.append(f"model test {name}（带工具试连，可能收费）")
+            found.append(
+                entry(
+                    "setting",
+                    name,
+                    f"模型 {model}",
+                    "model show",
+                    ("，".join(actions),),
+                    keywords=(model,),
+                )
+            )
+        return found
 
     async def run(self, caller: Caller, action: str, argument: str) -> Any:
         if action in {"show", "list", "inspect", "options", "image", "plan", "stats", "keys"}:
@@ -101,30 +129,47 @@ class ModelCommands:
         if action == "rollback":
             return await self._rollback(caller)
         names = argument.split()
-        if not names or (action != "fallback" and len(names) > 1):
+        if not names or (action == "use" and len(names) > 1):
             raise UsageProblem("" if names else "缺少模型配置名。")
         if action == "test":
-            return await self._test(caller, names[0])
+            return await self._test(caller, tuple(dict.fromkeys(names)))
         if action == "use":
             return await self._use(caller, names[0])
         return await self._fallback(caller, () if names == ["none"] else tuple(names))
 
-    async def _test(self, caller: Caller, name: str) -> str:
+    async def _test(self, caller: Caller, names: tuple[str, ...]) -> str:
         async def revision() -> int:
             catalog, version = await self._operations.files.saved_route_snapshot()
-            self._chat_profile(catalog, name)
+            for name in names:
+                self._chat_profile(catalog, name)
             return version
 
+        # Keep the original single-target receipt identity.
+        target = {"profile": names[0]} if len(names) == 1 else {"profiles": names}
         command = await self._operations.executor.prepare_chat_command(
             caller.person,
             caller.actor,
-            payload={"action": "test", "profile": name},
+            payload={"action": "test", **target},
             revision=revision,
         )
-        result = await self._operations.test_chat_once(caller.person, command, name, self._tools)
+        limit = 1
+        if len(names) > 1:
+            limit = cast(
+                int, (await self._runtime_config.get_effective("tooling.max_parallel_calls")).value
+            )
+        result = await self._operations.test_chat_once(
+            caller.person, command, names, self._tools, limit
+        )
         if not result.success:
             raise CommandRefused("operation_unconfirmed", "试连结果未知，请先查原操作。")
-        return f"{name} 可用：带全部工具的请求得到了正常回答。没有修改任何配置。"
+        failures = cast(Mapping[str, str | None], result.effective_state.get("diagnostics", {}))
+        lines = [
+            f"{name} 试连失败：{failures[name]}"
+            if failures.get(name)
+            else f"{name} 可用：带全部工具的请求得到了正常回答。"
+            for name in names
+        ]
+        return "\n".join([*lines, "没有修改任何配置。"])
 
     async def show(self) -> dict[str, Any]:
         """The running configuration; names and order only, never addresses or keys."""
@@ -132,14 +177,18 @@ class ModelCommands:
         route = catalog.routes[ModelTask.CHAT_AGENT]
         consumers = search_consumers(catalog, self._settings.web)
         main_search = consumers[ModelTask.CHAT_AGENT]
-        fact = (await model_fallback_facts(self._executor, self._model_invocations)).get(
-            f"model_fallback:{CHAT_ROUTE}"
-        )
+        facts = await model_fallback_facts(self._executor, self._model_invocations)
+        fact = facts.get(f"model_fallback:{CHAT_ROUTE}")
         return {
             "main": {"profile": route.profile_id, "model": catalog.public_model(route.profile_id)},
             "fallbacks": list(route.fallback_profile_ids),
             # The profile of the latest success, only when it was not the main one.
             "answering_now": fact["state"] if fact and fact["healthy"] is False else None,
+            "latest_success": {
+                key.removeprefix("model_fallback:"): item["state"]
+                for key, item in facts.items()
+                if item["healthy"] is not None
+            },
             "profiles": self._profiles(catalog),
             "routes": {task.value: list(item.chain) for task, item in catalog.routes.items()},
             "image_generation": image_status(self._executor),

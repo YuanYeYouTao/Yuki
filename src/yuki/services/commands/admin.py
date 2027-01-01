@@ -72,6 +72,7 @@ class AdminChatCommands:
         lookup: Lookup,
     ) -> None:
         self.lookup = lookup
+        self.lookup.sources.append(models.entries)
         self.operations, self.queries = operations, queries
         self.config, self.profiles, self.memory, self.models = config, profiles, memory, models
         identity = IdentityAdminCommands(operations, queries)

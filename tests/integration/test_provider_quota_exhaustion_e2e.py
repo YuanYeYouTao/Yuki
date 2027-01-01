@@ -34,6 +34,8 @@ Q9  in a Work, a genuine rate limit stops being re-queued after ``Retry-After``;
 Q10 the fallback rule changes: a 429 quota refusal (an explicit refusal, certainly not
     accepted) no longer switches to the configured fallback, or a 402 starts switching;
 Q11 the Admin connection test does not report ``quota`` for the production body.
+Q12 a non-HTTP date, decimal or exponent delays Work; a legal zero, multi-day or HTTP
+    date is lost; trace omits a single or final hop's retry evidence.
 """
 
 from __future__ import annotations
@@ -55,6 +57,8 @@ from tests.support.work_sources import message_source
 
 from yuki.admin.model_connections import error_category
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
+from yuki.execution_trace.db_models import ExecutionTraceEntryModel as Entry
+from yuki.execution_trace.recorder import TraceRecorder, trace_span
 from yuki.llm.base import LLMError
 from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.db_models import ModelInvocationModel
@@ -76,6 +80,7 @@ from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.agent_runner import AgentRuntime
+from yuki.services.commands.ops_trace import _events
 
 ARTIFACT = (
     Path(__file__).resolve().parents[2] / "test-results" / "provider-quota-exhaustion-e2e.json"
@@ -490,3 +495,64 @@ async def test_admin_connection_test_reports_quota_for_the_production_body(datab
             await executor.close()
     assert error_category(raised.value) == "quota"
     RESULTS["Q11_admin_quota"] = {"category": error_category(raised.value)}
+
+
+@pytest.mark.parametrize(
+    ("header", "seconds"),
+    [
+        ("0", 0),
+        ("172800", 172800),
+        ("Sun, 06 Nov 1994 08:49:37 GMT", 0),
+        ("Sunday, 06-Nov-94 08:49:37 GMT", 0),
+        ("Sun Nov  6 08:49:37 1994", 0),
+        ("1e10", None),
+        ("1.25", None),
+        ("Jan 5 2037 05:49", None),
+    ],
+)
+async def test_retry_after_trace(database, header, seconds):
+    upstream = _Upstream(429, OPENAI_RATE, {"retry-after": header})
+    async with upstream as url:
+        executor = _executor(database, _profile("head", "chat_completions", url))
+        try:
+            async with trace_span("turn", {}, recorder=TraceRecorder(database)):
+                with pytest.raises(LLMError) as raised:
+                    await executor.execute(ModelTask.CHAT_AGENT, REQUEST)
+        finally:
+            await executor.close()
+    failure = classify_failure(raised.value)
+    async with database.read_session() as reader:
+        entries = list(await reader.scalars(select(Entry).order_by(Entry.id)))
+    steps = [s.what for s in _events(entries, time.time(), False, {}) if s.category == "模型"]
+    RESULTS[f"Q12_{header}"] = {"steps": steps, "requests": upstream.requests}
+    assert failure.retryable and upstream.requests == 1
+    assert failure.diagnostics.get("retry_after_seconds") == seconds
+    assert len(steps) == 1
+    if seconds is None:
+        assert "秒后重试" not in steps[0]
+    else:
+        assert f"{seconds} 秒后重试" in steps[0]
+
+
+async def test_retry_after_final_hop(database):
+    first = _Upstream(429, OPENAI_RATE, {"retry-after": "15"})
+    last = _Upstream(429, OPENAI_RATE, {"retry-after": "31"})
+    async with first as head, last as backup:
+        executor = _executor(
+            database,
+            _profile("head", "chat_completions", head),
+            _profile("backup", "chat_completions", backup),
+        )
+        try:
+            async with trace_span("turn", {}, recorder=TraceRecorder(database)):
+                with pytest.raises(LLMError) as raised:
+                    await executor.execute(ModelTask.CHAT_AGENT, REQUEST)
+        finally:
+            await executor.close()
+    async with database.read_session() as reader:
+        entries = list(await reader.scalars(select(Entry).order_by(Entry.id)))
+    (step,) = [s.what for s in _events(entries, time.time(), False, {}) if s.category == "模型"]
+    RESULTS["Q12_final"] = {"step": step, "requests": [first.requests, last.requests]}
+    assert first.requests == last.requests == 1
+    assert classify_failure(raised.value).diagnostics["retry_after_seconds"] == 31
+    assert step.index("15 秒后重试") < step.index("31 秒后重试")

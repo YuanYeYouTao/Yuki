@@ -25,7 +25,7 @@ from yuki.llm.base import (
     RetryableProviderError,
 )
 from yuki.llm.http_errors import QUOTA_CODES, provider_error_details
-from yuki.llm.json_http import _PreparedHTTP
+from yuki.llm.json_http import _ObservedBody, _PreparedHTTP
 from yuki.llm.openai_responses import OpenAIResponsesProvider
 from yuki.runtime.work_activation import current_work_control
 
@@ -52,18 +52,31 @@ _REFUSALS: dict[object, type[LLMError]] = {
 }
 
 
-def _events(content: bytes) -> Iterator[dict[str, Any]]:
+def _events(content: bytes, stream: _ObservedBody | None = None) -> Iterator[dict[str, Any]]:
     """Decode a whole server-sent event body; an unfinished last event is dropped."""
     data: list[str] = []
-    lines = content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    for line in lines.split("\n"):
+    end = 0
+    lines = content.splitlines(keepends=True)
+    if content.endswith((b"\r", b"\n")):
+        lines.append(b"")
+    for raw in lines:
+        end += len(raw)
+        line = raw.rstrip(b"\r\n").decode("utf-8")
         if line.startswith("data:"):
             data.append(line[5:].removeprefix(" "))
         elif not line and data:
             text = "\n".join(data)
             data = []
             if text != "[DONE]":
-                yield json.loads(text)
+                event = json.loads(text)
+                if stream is not None and (
+                    (event["type"].endswith(".delta") and event.get("delta"))
+                    or event["type"] == "response.output_item.done"
+                    or (event["type"] in _TERMINAL and event["response"].get("output"))
+                ):
+                    stream.mark_output(end)
+                    stream = None
+                yield event
 
 
 def _cacheable(messages: tuple[ChatMessage, ...]) -> tuple[ChatMessage, ...]:
@@ -198,7 +211,8 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
         body: dict[str, Any] | None = None
         items: list[dict[str, Any]] = []
         try:
-            for event in _events(response.content):
+            stream = response.stream if isinstance(response.stream, _ObservedBody) else None
+            for event in _events(response.content, stream):
                 kind = event["type"]
                 started = started or kind == "response.output_item.added" or kind.endswith(".delta")
                 if kind == "error":
