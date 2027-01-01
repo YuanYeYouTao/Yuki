@@ -1119,7 +1119,10 @@ class ApplicationContainer:
                     }
             dream = await self.conversation.memory_dream_worker.health()
             if dream.enabled:
-                facts["memory_dream"] = {
+                component = "memory_dream"
+                if dream.last_failure_id is not None:
+                    component += f":{dream.last_failure_id}"
+                facts[component] = {
                     "healthy": dream.last_error_category is None,
                     "state": dream.last_error_category or "ok",
                     "durable": True,

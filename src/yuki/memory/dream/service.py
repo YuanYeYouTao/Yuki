@@ -10,6 +10,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -43,7 +44,7 @@ from yuki.memory.dream.repository import (
 )
 from yuki.memory.embedding.codec import Float32VectorCodec
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
-from yuki.memory.enums import MemoryAuthority, MemorySourceType
+from yuki.memory.enums import MemoryAuthority, MemoryReviewState, MemorySourceType, MemoryStatus
 from yuki.memory.lexical import text_neighbors
 from yuki.memory.models import MemoryEvidence, MemoryFact
 from yuki.memory.mutation.service import DreamRecomposePlan, MemoryMutationService
@@ -54,6 +55,10 @@ from yuki.model_runtime.request_accounting import before_provider_request
 from yuki.model_runtime.structured import StructuredTaskRunner
 
 logger = logging.getLogger(__name__)
+
+
+class DreamSnapshotChanged(RuntimeError):
+    """The original decision no longer describes its live inputs."""
 
 
 class DreamQualityError(ValueError):
@@ -410,6 +415,28 @@ class DreamService:
             fingerprint,
         )
 
+    @staticmethod
+    def _eligible(fact: MemoryFact, now: datetime) -> bool:
+        # These are the same lifecycle conditions as load_candidates. Expiry
+        # and quarantine can change eligibility without a new fact signature.
+        return (
+            fact.status in (MemoryStatus.ACTIVE, MemoryStatus.CONTESTED)
+            and fact.review_state != MemoryReviewState.QUARANTINED
+            and (fact.valid_until is None or fact.valid_until > now)
+        )
+
+    async def _organize_sources(self, cluster: DreamCluster) -> tuple[MemoryFact, ...]:
+        facts = await self._repository.cluster_facts(cluster)
+        now = datetime.now(UTC)
+        if (
+            not facts
+            or self._cluster_fingerprint(facts) != cluster.fingerprint
+            or not all(self._eligible(fact, now) for fact in facts)
+        ):
+            await self._repository.stale_previews(cluster.id)
+            return ()
+        return facts
+
     async def preview_cluster(self, run_public_id: str, cluster_id: int) -> DreamClusterPreview:
         """Generate a read-only model proposal for one stored snapshot cluster."""
 
@@ -419,12 +446,9 @@ class DreamService:
             raise ValueError("没有找到该 Dream 候选簇")
         if cluster.step is DreamStep.DISTILL:
             raise ValueError("沉淀经历的簇没有预览")
-        facts = await self._repository.cluster_facts(cluster)
-        current_fingerprint = self._cluster_fingerprint(facts) if facts else ""
-        if current_fingerprint != cluster.fingerprint:
-            await self._repository.stale_previews(cluster.id)
-        if len(facts) != len(cluster.fact_ids) or current_fingerprint != cluster.fingerprint:
-            raise RuntimeError("Dream 候选簇快照已经变化，请重新 plan")
+        facts = await self._organize_sources(cluster)
+        if not facts:
+            raise RuntimeError("Dream 候选簇快照已变化，后续增量整理按当前有效来源重新规划")
         payload, _ref_map, input_fingerprint = await self._input(facts)
         calls = 0
 
@@ -468,10 +492,8 @@ class DreamService:
 
         if cluster.step is DreamStep.DISTILL:
             return await self._distill(run, cluster)
-        facts = await self._repository.cluster_facts(cluster)
-        current_fingerprint = self._cluster_fingerprint(facts) if facts else ""
-        if len(facts) != len(cluster.fact_ids) or current_fingerprint != cluster.fingerprint:
-            await self._repository.stale_previews(cluster.id)
+        facts = await self._organize_sources(cluster)
+        if not facts:
             return 0, 0, False
         payload, ref_map, input_fingerprint = await self._input(facts)
         ready_preview = await self._repository.ready_preview(
@@ -529,7 +551,7 @@ class DreamService:
                 tuple(ref_map.values()), session=reader
             )
             if current_input_fingerprint != input_fingerprint:
-                raise RuntimeError("dream_input_snapshot_changed")
+                raise DreamSnapshotChanged("dream_input_snapshot_changed")
             for action in output.actions:
                 sources = tuple(ref_map[ref] for ref in action.source_refs)
                 if action.operation is DreamOperationType.RECOMPOSE:
@@ -629,16 +651,18 @@ class DreamService:
                 tuple(snapshot.id for snapshot in ref_map.values()), session=session
             )
         }
+        now = datetime.now(UTC)
         for ref, snapshot in ref_map.items():
             current = current_facts.get(snapshot.id)
             if (
                 current is None
+                or not self._eligible(current, now)
                 or fact_signature(current) != fact_signature(snapshot)
                 or self._mutations._dream_partition(current)
                 != self._mutations._dream_partition(snapshot)
                 or current.review_state != snapshot.review_state
             ):
-                raise RuntimeError("dream_cluster_stale")
+                raise DreamSnapshotChanged("dream_cluster_stale")
             current_map[ref] = current
         for action_index, action in enumerate(output.actions, start=1):
             sources = tuple(current_map[ref] for ref in action.source_refs)

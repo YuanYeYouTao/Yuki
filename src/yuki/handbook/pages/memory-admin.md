@@ -23,7 +23,7 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 
 - `/ai admin memory dream list` 查夜间整理编号。`/ai admin memory dream status <编号>` 看任务和已用次数，`/ai admin memory dream show <编号> [页码]` 看各组的结果和错误。
 - `/ai admin memory dream plan` 建全量整理计划，`/ai admin memory dream preview <编号> <组号>` 预览一组，`/ai admin memory dream start <编号>` 启动计划。`/ai admin memory dream rollback <run|operation> <ID>` 撤回整个任务或其中一步。
-- 用 `/ai admin memory dream cancel <编号>` 取消后，`/ai admin memory dream resume <编号>` 接着跑剩下的组。要补跑原任务里的失败、过期或因预算延后的组，用 `/ai admin memory dream retry <编号>`。已完成的任务也可能有因预算延后的组。补跑沿用已花的次数，可以先[调高请求上限](memory-nightly.md)。
+- 用 `/ai admin memory dream cancel <编号>` 取消后，`/ai admin memory dream resume <编号>` 接着跑剩下的组。要补跑原任务里的失败或因预算延后的组，用 `/ai admin memory dream retry <编号>`。已完成的任务也可能有因预算延后的组。快照已变化的组标为 `stale`，后续增量整理按当前有效记忆重新分组。补跑沿用已花的次数，可以先[调高请求上限](memory-nightly.md)。
 - `/ai admin memory self-reflection status [周期编号] [页码]` 查自省进度。不填编号时查最近一次人工周期。历史失败项和因前台抢占或当日额度延后的批次会列出最近的领取和结果。老报告只记了延后数量时，无法据此追踪原批次。查不到现状时显示未知。
 - `/ai admin memory self-reflection retry <批次编号>` 让失败批次恢复等待，保留原有额度和回执。`/ai admin memory self-reflection run` 登记一次人工周期，可能产生费用。
 - `/ai admin memory doctor`、`/ai admin memory maintenance status|run`：一致性和日常维护。维护任务按全局设置运行。调整 `memory.maintenance_enabled`、`memory.maintenance_interval_seconds` 会唤醒它，`memory.maintenance_batch_limit` 决定下一批检查多少条。

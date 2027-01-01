@@ -817,25 +817,44 @@ class DreamRepository:
                 ],
             )
 
+    @staticmethod
+    def _run_query() -> Select[tuple[MemoryDreamRunModel, int, int]]:
+        # Earlier runs counted stale snapshots as failures. Read the groups
+        # themselves through the run/status index, without rewriting receipts.
+        def count(status: DreamClusterStatus) -> Any:
+            return (
+                select(func.count())
+                .select_from(MemoryDreamClusterModel)
+                .where(
+                    MemoryDreamClusterModel.run_id == MemoryDreamRunModel.id,
+                    MemoryDreamClusterModel.status == status,
+                )
+                .scalar_subquery()
+            )
+
+        return select(
+            MemoryDreamRunModel, count(DreamClusterStatus.FAILED), count(DreamClusterStatus.STALE)
+        )
+
     async def get_run(
         self, public_id: str, *, session: AsyncSession | None = None
     ) -> DreamRun | None:
         async with optional_session(self.database, session, write=False) as active:
-            row = await active.scalar(
-                select(MemoryDreamRunModel).where(MemoryDreamRunModel.public_id == public_id)
-            )
-        return self._run(row) if row is not None else None
+            row = (
+                await active.execute(
+                    self._run_query().where(MemoryDreamRunModel.public_id == public_id)
+                )
+            ).one_or_none()
+        return self._run(*row) if row is not None else None
 
     async def list_runs(self, *, limit: int = 20) -> tuple[DreamRun, ...]:
         async with self.database.read_session() as session:
             rows = (
-                await session.scalars(
-                    select(MemoryDreamRunModel)
-                    .order_by(MemoryDreamRunModel.created_at.desc())
-                    .limit(limit)
+                await session.execute(
+                    self._run_query().order_by(MemoryDreamRunModel.created_at.desc()).limit(limit)
                 )
             ).all()
-        return tuple(self._run(row) for row in rows)
+        return tuple(self._run(*row) for row in rows)
 
     async def run_page(
         self,
@@ -966,9 +985,7 @@ class DreamRepository:
                     .where(
                         cluster.run_id == run.id,
                         or_(
-                            cluster.status.in_(
-                                (DreamClusterStatus.FAILED, DreamClusterStatus.STALE)
-                            ),
+                            cluster.status == DreamClusterStatus.FAILED,
                             (cluster.status == DreamClusterStatus.SKIPPED)
                             & (cluster.error_category == "budget_deferred"),
                         ),
@@ -1009,6 +1026,7 @@ class DreamRepository:
         return True
 
     async def active_run(self) -> DreamRun | None:
+        """Execution needs the current plan, not a recount after every group."""
         async with self.database.read_session() as session:
             row = await session.scalar(
                 select(MemoryDreamRunModel)
@@ -1016,7 +1034,7 @@ class DreamRepository:
                 .order_by(MemoryDreamRunModel.created_at)
                 .limit(1)
             )
-        return self._run(row) if row is not None else None
+        return self._run(row, row.failed_clusters, None) if row is not None else None
 
     async def slot_unavailable(self, scheduled_slot: str) -> bool:
         """A running run defers the slot; a run already holding it, whatever its status,
@@ -1140,7 +1158,7 @@ class DreamRepository:
                     DreamClusterStatus.SKIPPED,
                 }:
                     run.completed_clusters += 1
-                elif status in {DreamClusterStatus.FAILED, DreamClusterStatus.STALE}:
+                elif status == DreamClusterStatus.FAILED:
                     run.failed_clusters += 1
                     run.error_category = row.error_category
                 run.updated_at = now
@@ -1157,7 +1175,7 @@ class DreamRepository:
             if row is None:
                 return None
             cluster = MemoryDreamClusterModel
-            pending, failed = (
+            pending, failed, stale = (
                 await session.execute(
                     select(
                         func.count().filter(
@@ -1168,11 +1186,8 @@ class DreamRepository:
                                 )
                             )
                         ),
-                        func.count().filter(
-                            cluster.status.in_(
-                                (DreamClusterStatus.FAILED.value, DreamClusterStatus.STALE.value)
-                            )
-                        ),
+                        func.count().filter(cluster.status == DreamClusterStatus.FAILED),
+                        func.count().filter(cluster.status == DreamClusterStatus.STALE),
                     ).where(cluster.run_id == row.id)
                 )
             ).one()
@@ -1208,7 +1223,7 @@ class DreamRepository:
                 row.completed_at = now
                 row.updated_at = now
                 await session.flush()
-        return self._run(row)
+        return self._run(row, failed, stale)
 
     async def cancel(self, public_id: str, *, session: AsyncSession | None = None) -> bool:
         now = datetime.now(UTC)
@@ -1552,26 +1567,18 @@ class DreamRepository:
                 .order_by(MemoryDreamRunModel.created_at)
                 .limit(1)
             )
-            pending = int(
-                await session.scalar(
-                    select(func.count())
-                    .select_from(MemoryDreamClusterModel)
-                    .join(
-                        MemoryDreamRunModel,
-                        MemoryDreamClusterModel.run_id == MemoryDreamRunModel.id,
+            runs, clusters = MemoryDreamRunModel, MemoryDreamClusterModel
+            pending, planned = (
+                await session.execute(
+                    select(
+                        func.count().filter(runs.status == DreamRunStatus.RUNNING),
+                        func.count().filter(runs.status == DreamRunStatus.PLANNED),
                     )
-                    .where(
-                        MemoryDreamClusterModel.status == DreamClusterStatus.PENDING.value,
-                        MemoryDreamRunModel.status.in_(
-                            (
-                                DreamRunStatus.PLANNED.value,
-                                DreamRunStatus.RUNNING.value,
-                            )
-                        ),
-                    )
+                    .select_from(clusters)
+                    .join(runs, runs.id == clusters.run_id)
+                    .where(clusters.status == DreamClusterStatus.PENDING)
                 )
-                or 0
-            )
+            ).one()
             failed = int(
                 await session.scalar(
                     select(func.count())
@@ -1586,6 +1593,18 @@ class DreamRepository:
                 .order_by(MemoryDreamRunModel.completed_at.desc())
                 .limit(1)
             )
+            # A stale group used to overwrite the run's error, even when
+            # another group really failed. Resolve the actual failed attempt.
+            failure = None
+            if latest is not None and latest.error_category is not None:
+                failure = await session.scalar(
+                    select(clusters)
+                    .where(
+                        clusters.run_id == latest.id, clusters.status == DreamClusterStatus.FAILED
+                    )
+                    .order_by(clusters.updated_at.desc(), clusters.id.desc())
+                    .limit(1)
+                )
             preview_ready = int(
                 await session.scalar(
                     select(func.count())
@@ -1628,9 +1647,11 @@ class DreamRepository:
             running=active is not None,
             active_run_id=active.public_id if active is not None else None,
             pending_clusters=pending,
+            planned_clusters=planned,
             failed_clusters=failed,
             last_completed_at=latest.completed_at if latest is not None else None,
-            last_error_category=latest.error_category if latest is not None else None,
+            last_error_category=failure.error_category if failure is not None else None,
+            last_failure_id=f"{failure.id}:{failure.attempts}" if failure is not None else None,
             preview_ready=preview_ready,
             preview_stale=preview_stale,
             compaction_pending=(
@@ -1711,7 +1732,11 @@ class DreamRepository:
 
     @staticmethod
     def _run(
-        row: MemoryDreamRunModel, *, statistics: DreamPlanStatistics | None = None
+        row: MemoryDreamRunModel,
+        failed: int = 0,
+        stale: int | None = 0,
+        *,
+        statistics: DreamPlanStatistics | None = None,
     ) -> DreamRun:
         return DreamRun(
             public_id=row.public_id,
@@ -1726,7 +1751,8 @@ class DreamRepository:
             organize_planned=row.organize_planned_at is not None,
             model_calls=row.model_calls,
             completed_clusters=row.completed_clusters,
-            failed_clusters=row.failed_clusters,
+            failed_clusters=failed,
+            stale_clusters=stale,
             error_category=row.error_category,
             created_at=row.created_at,
             updated_at=row.updated_at,
