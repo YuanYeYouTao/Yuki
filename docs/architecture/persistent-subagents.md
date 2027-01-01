@@ -89,6 +89,10 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 [ACP](../../packages/yuki-agent-connector/src/yuki_agent_connector/drivers/acp.py) 需协商 steering 扩展，不能把 queue 当默认后备。
 外部 `start_subtask` 返回原父项与当前实例声明的 `capabilities`。模型用 `get_tasks(id)` 查看 `parent`、`card.executor.capabilities` 和 `card.can_resume`，按声明、会话归属和真实状态区分排队、改向与接续。接续提示与派发共用原委派的模型和执行范围核验。没有实时声明时不推断能力，观察关系不获得控制权。连接变更、权限撤销或原轮结束后，执行处按当前事实处理，不自动换动作。登记操作不证明原生已接收、模型已观察或后台工作已结束。
 
+共享委派的 `card.executor.shared` 为真，`agent` 沿用授权 ID，`label` 取授权名称。首次派发和委派卡均不向借用方列出机主专用的 `rate_limits`。按授权浏览会话仍返回 `agent` 和 `shared_name`，不提供机主实例 ID、设备 ID 或实例私有名称。本人实例和额度查询仍按本人原授权读取。
+
+运行中补充的 `message_task` 返回这次操作的 `operation_id`，尚未收到回执时标 `submitted`。同一委派时间线的 `operations` 按原操作读取 `pending`、`admitted`、`executed`、`disposition` 和结构化的 `native_error`，缺失的事实保持缺失。定向操作的 `target_operation_id` 是指定目标。只有原生侧确认合入时才有 `merged_into_execution`，使用与原回合相同的内部执行引用。追加操作结束不代表原回合已完成，额度到点复查也不会自动接续或改派。
+
 同一会话有实际持有者时，新建和恢复旧委派核对同一持有事实。新的观察不会取得控制权。
 原生进程自行发起的后续回合沿原操作取得自己的运行和回执。已交还或被其他委派接管的旧进程
 迟报事件时只保留事实。提问按原操作、原生连接及请求号区分，回复按实际 `permission_id` 选择。

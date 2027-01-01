@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy import func, select, true, update
 
+from yuki.external_agents.capabilities import delegation_capabilities
 from yuki.external_agents.computer_sharing import ComputerGrants
 from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
 from yuki.external_agents.delegation import (
@@ -221,7 +222,9 @@ async def start_external(  # noqa: C901
         "status": "observing" if relationship == "observe" else "running",
         "relationship": relationship,
         "parent": parent_id,
-        "capabilities": service.declared_capabilities(executor["device_id"], local_id),
+        "capabilities": delegation_capabilities(
+            executor, service.declared_capabilities(executor["device_id"], local_id)
+        ),
         **({"wait_for_result": {"for": [{"run": identity}]}} if relationship != "observe" else {}),
         "dispatch": {
             key: value
@@ -396,7 +399,7 @@ async def message_external(  # noqa: C901
     )
     return {
         "id": identity,
-        "status": result.get("status"),
+        "status": _receipt(result),
         "operation_id": result.get("operation_id"),
         "pending": result.get("pending"),
     }
@@ -773,28 +776,26 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
 
     service = _service(control)
     actor = _actor(control)
-    # Reads are not registered; the id only names this one device RPC.
-    request_id = f"browse:{time.time_ns()}"
-    grant = None
-    if "agent" in agents:
-        # A granted instance is read through its grant, as the owner reads their own.
-        instance, grant = await _agent(service, agents["agent"], actor)
-        agents = {**agents, "agent": instance.id}
-    grant_id = grant.id if grant is not None else None
-    if "session" in agents:
-        wire: dict[str, Any] = {"action": "get", "session_id": agents["session"]}
+    if "session" in agents or "agent" in agents:
+        # Reads are not registered; the id only names this one device RPC.
+        request_id = f"browse:{time.time_ns()}"
+        wire: dict[str, Any] = {"action": "list"}
+        grant = None
         if "agent" in agents:
-            wire["instance_id"] = agents["agent"]
-        if args.get("history"):
-            wire["include_history"] = True
+            instance, grant = await _agent(service, agents["agent"], actor)
+            wire["instance_id"] = instance.id
+        if "session" in agents:
+            wire.update(action="get", session_id=agents["session"])
+            if args.get("history"):
+                wire["include_history"] = True
         if "cursor" in args:
             wire["native_cursor"] = args["cursor"]
-        return agent_view(await service.execute(wire, request_id, actor, grant_id=grant_id))
-    if "agent" in agents:
-        wire = {"action": "list", "instance_id": agents["agent"]}
-        if "cursor" in args:
-            wire["native_cursor"] = args["cursor"]
-        return agent_view(await service.execute(wire, request_id, actor, grant_id=grant_id))
+        grant_id = grant.id if grant is not None else None
+        view = agent_view(await service.execute(wire, request_id, actor, grant_id=grant_id))
+        if grant is not None:
+            view.pop("instance_id", None)
+            view.update(agent=grant.id, shared_name=grant.label)
+        return view
     catalog = await service.catalog(actor, agents.get("device"))
     running = await _running_records(control, actor)
     for device in catalog["devices"]:
