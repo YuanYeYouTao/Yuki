@@ -315,6 +315,11 @@ target/binding，省略 target 仍是当前源会话；明确指定其他人的�
 包括首次业务工具触发的无目标根在内，整个目标已经完成且下一步不依赖投递结果时，
 模型可以在同一批中发送并提交 `manage_task(action=finish)`。控制决定和发送回执独立，
 即使 Work 已结束，仍可能存在失败或未知的投递。需要核对送达结果再决定时先读取回执。
+如果新输入使本批调用明确未派发（`new_input_before_execution` 且 `executed=false`），
+配对时撤下同一响应的 complete。即使新消息已转交，原任务仍有机会根据拒派事实决定是否继续。
+先 finish 或先发起动作都一样。先前批次的拒派不影响新的决定，等待、暂停、取消和失败各保留原语义。
+可重试的中断发生在已存响应尚未配对时，原完成决定随原批恢复，先按调用键核对回执、收拢未派发的调用。
+旧来源失效时仅审计原效果，保留曾经拒派的事实。见[中断与结束回放](../../tests/integration/test_interrupted_completion_e2e.py)。
 如已知要等待的运行，可在同一响应中调用 `send` 和 `wait`，两种顺序都有效。
 要等对新问题的答复，先取得送达回执中的内部事件编号，再登记 `question_event_id`。
 使用最新的 `state_scope=current_activation` 识别当前任务。固定合同中的同批示例只说明可表达的决定，
@@ -323,7 +328,7 @@ target/binding，省略 target 仍是当前源会话；明确指定其他人的�
 `manage_task(action=finish)` 可附内部 `result`。主任务和工作者在 `checkpoint_json.accepted_control` 记录
 本次决定，finish 对应 complete。等待决定与原绑定同事务保存，根任务的单项消息观察和指定问题均记为
 need_input，其他组合记为 wait。状态含义见[等待条件与唤醒](#等待条件与唤醒)。普通结束、
-wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入、模型还没看过的子项结果及必须等待的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）。未归档的本地工作者仍在排队、延迟重试或运行时，即使暂时拿不到租约，所属父项也要等它。显式暂停的子树、单独等待信号的工作者以及仅观察的记录不占这个条件。所属命令结束、工作者离开可执行状态或管理者暂停、取消子树时，同一 writer 重新排队需要结算的祖先。终态子项还有结果未发布时继续等到发布。真正提交 completed 时才把 result 原子转存为 `sync_result`。结束决定早于还没看过的子项结果，因此提交 completed 前若有这样的结果，就撤回决定，带着结果再请求模型一轮，看过后仍结束则照常提交。只有子项自己交回的 completed、failed 或 cancelled 算结果；等待、暂停、父项自己的取消和命令完成通知都不算，已由另一个 Work 续接的子项归续接方。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
+wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，仍有效的决定让本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入、模型还没看过的子项结果及必须等待的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）。未归档的本地工作者仍在排队、延迟重试或运行时，即使暂时拿不到租约，所属父项也要等它。显式暂停的子树、单独等待信号的工作者以及仅观察的记录不占这个条件。所属命令结束、工作者离开可执行状态或管理者暂停、取消子树时，同一 writer 重新排队需要结算的祖先。终态子项还有结果未发布时继续等到发布。真正提交 completed 时才把 result 原子转存为 `sync_result`。结束决定早于还没看过的子项结果，因此提交 completed 前若有这样的结果，就撤回决定，带着结果再请求模型一轮，看过后仍结束则照常提交。只有子项自己交回的 completed、failed 或 cancelled 算结果；等待、暂停、父项自己的取消和命令完成通知都不算，已由另一个 Work 续接的子项归续接方。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
 独立命令可在同批逐项受理，各自用 `wait_for_result=false` 省去受理后的首次等待。依赖结果的操作仍按各自的原运行回执决定。该选项与任务结束策略独立。
 
 命令在首次登记时确定 Work 完成是否依赖进程退出，Yuki 环境和本人电脑相同。普通命令默认等退出，`tty=true` 默认保留交互终端。`run_command(on_finish=wait|keep|close)` 可显式选择。keep 和 close 在原运行的 `progress_json.terminal_on_finish` 留下选择，所属 Work 与祖先收尾时不再等这项退出。close 由原命令对账在所属 Work 已提交 completed 后执行，keep 仍能按原 ID 读写。终端仍归原 Work，显式 `wait`、未决定完成时的交接、原生委派与无标记旧执行沿原规则。选择只留在 Bot，不发给 Manager 或 Connector；本人电脑离线时，close 在它重新连上后送达。晚到的真实终态只更新原调用步骤，不改已交付结果或重开 Work。
@@ -771,7 +776,7 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 | 路径 | 何时发生 | 查证 |
 | --- | --- | --- |
 | 原问题的答复 | 任务本人在同一入口引用已送达的问题，核同人、入口、代次和问题归属。普通消息观察不抢走答复。别人答复只作[证据](#问了谁就等谁) | [work_replies.py](../../src/yuki/runtime/work_replies.py) |
-| 活动 Main 暂接 | 私聊或群内直接请求未由等待接手，当前会话有已接纳 Work 的活动控制器，双方归同一人。接入时 `disposition=open` | [ChatService.stage_work_input](../../src/yuki/services/chat.py) |
+| 活动 Main 暂接 | 私聊或群内直接请求未由等待接手，当前会话有已接纳 Work 的活动控制器，双方归同一人。SELF 和私聊定时安排不自动接手。接入时 `disposition=open` | [ChatService.stage_work_input](../../src/yuki/services/chat.py) |
 | 宿主登记执行 | 启用 Work 的真人私聊或群内直接委托，未有归属的首段业务调用派发前，同事务保存根、已用计量与原响应 | [TurnExecution.admit_execution](../../src/yuki/services/turn_execution.py) 与 [WorkControl](../../src/yuki/runtime/work_control.py) 的 `admission=host_execution` |
 | 未决请求接管 | 原处理者已结束，或一轮中途坏掉时留下仍有效的 `open` 输入，调度器重新核权后入队 | [repair_foreground](../../src/yuki/runtime/foreground.py) 的 `source_key=foreground:<input_id>`、`foreground_input_id` |
 | 模型明确决定 | `manage_task` 转交、恢复或独立开始，沿原事件和调用键查证 | [群聊与私聊归属用例](../../tests/integration/test_group_work_attribution_e2e.py) |
@@ -859,6 +864,10 @@ A 交接独立目标 B 后结束本次激活，没有其他等待或终止决定
 定时 claim 使用每次唯一所有者并续期，首次发生提交时核对原 owner、到期时间和版本。
 会话忙时不分配新 run；已开始的发生在会话锁内取得 Work 租约，同会话用户 Main 排队等待
 会话锁，不因租约忙被丢弃。发生只受 generation 约束，不受此后用户输入版本作废。
+私聊定时安排沿用激活时的公共历史，工具续轮不把排队中的普通消息再作为聊天增量追加。
+原问题的明确回复、等待信号和正式交给该 Work 的输入仍按原事件接入。群聊定时安排保留增量观察。
+同一群会话里，已提交请求之后入账的旁听消息能在本轮下一次正常请求中出现。若本次请求直接发送并结束，
+旁听不另买请求或追改已经提交的输入。见[私聊巡检与群聊补图](../../tests/integration/test_private_schedule_group_delta_e2e.py)。
 插件后台轮、SDK `agent.run` 新根激活与插件 Work 恢复也在会话锁内持 Work 租约。
 一次长激活没有固定的分段时长或次数上限。原版本与绑定的 canonical 目标保存于既有版本表，新定义只用于
 未来发生；缺失旧版本事实不按当前角色、日期或 hash 猜补。实际身份从原永久 Person

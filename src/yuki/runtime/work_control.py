@@ -1236,9 +1236,9 @@ class WorkControl:
             and evidence.get("executed") is False
             and evidence.get("error_code") == "new_input_before_execution"
         ):
-            # Keep the refusal through pairing and a cold wake. It has no
-            # bearing on an explicit decision or later independent exchanges.
-            self.session.progress["interrupted_dispatch"] = True
+            # Only this paid response's unpaired refusal can invalidate
+            # its finish. A prior interruption may still guide an aside.
+            self.session.interrupted_batch = True
         if recorded_tool(str(evidence.get("tool", ""))) in WORK_CONTROL_NAMES or not evidence.get(
             "executed"
         ):
