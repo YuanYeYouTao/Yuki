@@ -2,24 +2,80 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import inspect
 import sys
 from dataclasses import dataclass, replace
+from importlib.abc import PathEntryFinder
+from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
-from types import ModuleType
+from types import CodeType, ModuleType
+from uuid import uuid4
 
 from yuki.plugin_host.manifest import PluginManifest
+from yuki.plugin_host.source import PluginSource
 from yuki_plugin_sdk.errors import PluginLifecycleError
 from yuki_plugin_sdk.plugin import Plugin
+
+
+class _ReviewedModule(SourceFileLoader):
+    """Use the exact reviewed bytes even for late imports and stale .pyc files."""
+
+    def __init__(self, name: str, path: Path, source: bytes) -> None:
+        super().__init__(name, str(path))
+        self._source = source
+
+    def get_code(self, fullname: str) -> CodeType:
+        return self.source_to_code(self._source, self.path)
+
+    def get_source(self, fullname: str) -> str:
+        return importlib.util.decode_source(self._source)
+
+
+class _PackageImports(PathEntryFinder):
+    """Only this definition's package path uses the in-memory source tree."""
+
+    def __init__(self, root: Path, source: PluginSource):
+        self.name = f"_yuki_plugin_{uuid4().hex}"
+        self.root = root
+        self.source = source
+        self.search_path = str(root / self.name)
+
+    def find_spec(self, fullname: str, target: ModuleType | None = None) -> ModuleSpec | None:
+        if fullname == self.name:
+            file = self.source.entry
+        else:
+            module = self.source.entry.parent.joinpath(*fullname.split(".")[1:])
+            file = module / "__init__.py"
+            if file not in self.source.files:
+                file = module.with_suffix(".py")
+            if file not in self.source.files:
+                if not any(module in path.parents for path in self.source.files):
+                    return None
+                # A directory of nested modules may be a namespace package.
+                spec = ModuleSpec(fullname, loader=None, is_package=True)
+                spec.submodule_search_locations = [self.search_path]
+                return spec
+        loader = _ReviewedModule(fullname, self.root / file, self.source.files[file])
+        return importlib.util.spec_from_file_location(
+            fullname,
+            self.root / file,
+            loader=loader,
+            submodule_search_locations=[self.search_path] if file.name == "__init__.py" else None,
+        )
+
+    def unload(self) -> None:
+        sys.path_importer_cache.pop(self.search_path, None)
+        for name in tuple(sys.modules):
+            if name == self.name or name.startswith(self.name + "."):
+                sys.modules.pop(name, None)
 
 
 @dataclass(frozen=True, slots=True)
 class LoadedPlugin:
     manifest: PluginManifest
     root: Path
-    module_name: str
+    imports: _PackageImports
     module: ModuleType
     instance: Plugin
 
@@ -36,51 +92,35 @@ class PluginLoader:
         return replace(plugin, instance=instance)
 
     def load(self, root: Path, manifest: PluginManifest) -> LoadedPlugin:
-        resolved_root = root.resolve()
-        module_path, symbol = manifest.entrypoint_parts
-        relative = Path(*module_path.split("."))
-        file_path = (resolved_root / relative).with_suffix(".py")
-        package_path = resolved_root / relative / "__init__.py"
-        is_package = False
-        if package_path.is_file():
-            file_path = package_path
-            is_package = True
-        if not file_path.is_file() or not file_path.resolve().is_relative_to(resolved_root):
-            raise PluginLifecycleError("plugin entrypoint module was not found")
-        digest = hashlib.sha256(f"{manifest.id}:{manifest.manifest_hash}".encode()).hexdigest()[:12]
-        isolated_name = f"_yuki_plugin_{digest}"
-        spec = importlib.util.spec_from_file_location(
-            isolated_name,
-            file_path,
-            submodule_search_locations=[str(file_path.parent)] if is_package else None,
-        )
+        imports = _PackageImports(root.resolve(), manifest.source)
+        spec = imports.find_spec(imports.name)
         if spec is None or spec.loader is None:
             raise PluginLifecycleError("plugin entrypoint could not be loaded")
         module = importlib.util.module_from_spec(spec)
-        sys.modules[isolated_name] = module
+        sys.modules[imports.name] = module
+        if spec.submodule_search_locations is not None:
+            sys.path_importer_cache[imports.search_path] = imports
         try:
-            # Approved manifest changes must read the current source, even when
-            # filesystem timestamp/size still match a previous bytecode entry.
-            exec(compile(file_path.read_bytes(), str(file_path), "exec"), module.__dict__)
-            target = getattr(module, symbol)
+            spec.loader.exec_module(module)
+            target = getattr(module, manifest.entrypoint_parts[1])
             instance = target()
         except Exception as exc:
-            sys.modules.pop(isolated_name, None)
+            imports.unload()
             raise PluginLifecycleError("plugin entrypoint initialization failed") from exc
         if not isinstance(instance, Plugin) or not all(
             inspect.iscoroutinefunction(getattr(instance, name, None))
             for name in ("register", "start", "stop")
         ):
-            sys.modules.pop(isolated_name, None)
+            imports.unload()
             raise PluginLifecycleError("entrypoint does not implement async Plugin lifecycle")
         return LoadedPlugin(
             manifest=manifest,
-            root=resolved_root,
-            module_name=isolated_name,
+            root=imports.root,
+            imports=imports,
             module=module,
             instance=instance,
         )
 
     @staticmethod
     def unload(plugin: LoadedPlugin) -> None:
-        sys.modules.pop(plugin.module_name, None)
+        plugin.imports.unload()

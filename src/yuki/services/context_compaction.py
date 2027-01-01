@@ -30,6 +30,7 @@ from yuki.domain.messages import (
     ChatRequest,
     FunctionCallOutput,
     ProviderContinuation,
+    prompt_json,
 )
 from yuki.model_runtime.capacity import (
     InputSequenceCost,
@@ -145,7 +146,7 @@ def _stored_receipt(state: dict[str, Any]) -> dict[str, Any]:
 def context_checkpoint_message(state: dict[str, Any]) -> ChatMessage:
     return ChatMessage(
         "user",
-        json.dumps(
+        prompt_json(
             {
                 "kind": "context_compaction",
                 "summary": state["response"],
@@ -157,7 +158,7 @@ def context_checkpoint_message(state: dict[str, Any]) -> ChatMessage:
                     "按原执行回执处理，不重做已发生效果。"
                 ),
             },
-            ensure_ascii=False,
+            separators=None,
         ),
     )
 
@@ -326,7 +327,7 @@ def render_context_checkpoint(summary: str, coverage: int) -> ChatMessage:
     return ChatMessage(
         "user",
         "[Conversation compact checkpoint]\n"
-        f"[Source events through internal event_id={coverage}]\n" + summary,
+        f"[Source events through internal event_id={coverage}]\n" + prompt_json(summary),
     )
 
 

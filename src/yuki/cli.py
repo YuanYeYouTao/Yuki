@@ -218,6 +218,8 @@ def _add_plugin_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     for name in ("inspect", "permissions", "approve", "enable", "disable", "doctor"):
         parser = commands.add_parser(name)
         parser.add_argument("plugin_id")
+        if name in {"approve", "enable"}:
+            parser.add_argument("--revision", type=int, help="按已审阅的插件记录版本操作")
         if name == "approve":
             parser.add_argument("--permission", action="append", default=[])
     validate = commands.add_parser("validate")
@@ -549,7 +551,8 @@ async def _plugin_command(settings: Settings, args: argparse.Namespace) -> int:
         path = Path(args.path)
         if action == "validate":
             manifest = load_manifest(path, yuki_version=__version__)
-            print(json.dumps(manifest.model_dump(mode="json"), ensure_ascii=False, indent=2))
+            fields = {**manifest.model_dump(mode="json"), "manifest_hash": manifest.manifest_hash}
+            print(json.dumps(fields, ensure_ascii=False, indent=2))
             return 0
         if action == "test":
             report = await run_plugin_contract_tests(path, yuki_version=__version__)
@@ -608,6 +611,7 @@ async def _plugin_command(settings: Settings, args: argparse.Namespace) -> int:
                 identity,
                 action,
                 permissions=list(args.permission) if action == "approve" else None,
+                revision=getattr(args, "revision", None),
             )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

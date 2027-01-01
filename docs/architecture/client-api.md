@@ -113,7 +113,8 @@ reset 的 sha256/size 明确为 null。同一 UUID 按原个人入口命名空�
 
 ## 配对与账号绑定
 
-第一台设备可由 operator 执行 `yuki admin person create`，再执行
+管理侧可为指定人物签发配对码，见[管理 API](admin-api.md)。聊天设备归码对应的人物，
+配对者的个人角色不会随设备授予目标人物。第一台设备可由 operator 执行 `yuki admin person create`，再执行
 `yuki admin client pair --person <id>` 取得绑定码；已有 QQ 或 Telegram 用户也可在自己的私聊
 发送 `/ai link`。operator 签发的码（安装器、`deploy/pair.sh` 也走这里）有效期 24 小时，留给配置
 网络的时间；`/ai link` 与设备自助 `/link-codes` 签发的码有效期十分钟。码仅存 SHA-256，一次兑换。

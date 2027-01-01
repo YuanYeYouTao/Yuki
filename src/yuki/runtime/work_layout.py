@@ -6,21 +6,17 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any
 
-from yuki.domain.messages import ChatMessage
+from yuki.domain.messages import ChatMessage, prompt_json
 from yuki.model_runtime.capacity import message_token_cost
 
 
 def _block(kind: str, **fields: Any) -> ChatMessage:
-    return ChatMessage("user", _text({"kind": kind, **fields}))
+    return ChatMessage("user", prompt_json({"kind": kind, **fields}))
 
 
 # The freshest settled receipts are the likeliest to change again (a later
 # settlement, a correction); they sit after the older ones and before the note.
 HOLD = 2
-
-
-def _text(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def _tokens(message: ChatMessage) -> int:
@@ -106,7 +102,7 @@ class WakeLayout:
         end = len(public) - 1
         positions = [*self.hint.get("positions", [])[:kept], *[end] * (len(blocks) - kept)]
         self.hint = {"positions": positions, "public_count": end}
-        stable = [ChatMessage("user", _text(block)) for block in blocks]
+        stable = [ChatMessage("user", prompt_json(block)) for block in blocks]
         stable[-1] = replace(stable[-1], cache_breakpoint=True)
         live = [m for m in host if m is not self.material]
         if pending or dynamic:
@@ -142,14 +138,14 @@ class WakeLayout:
             if len(blocks) < len(positions) and positions[len(blocks)] == seen:
                 old = json.loads(message.content or "")
                 if old["kind"] != "work_receipts":
-                    if _text(old) != _text(singles[old["kind"]]):
+                    if prompt_json(old) != prompt_json(singles[old["kind"]]):
                         break
                     blocks.append(singles[old["kind"]])
                     continue
                 kept = []
                 for item in old["execution_evidence"]:
                     row = rows.get(item["effect_key"])
-                    if row is None or _text(row) != _text(item):
+                    if row is None or prompt_json(row) != prompt_json(item):
                         break
                     kept.append(row)
                 if kept:
@@ -160,6 +156,6 @@ class WakeLayout:
                 break
             else:
                 seen += 1
-        reusable = sum(_tokens(ChatMessage("user", _text(block))) for block in blocks)
+        reusable = sum(_tokens(ChatMessage("user", prompt_json(block))) for block in blocks)
         delta = sum(_tokens(m) for m in public[seen:-1])
         return blocks if reusable > delta else []

@@ -363,7 +363,7 @@ async def _story(s: Trace, data: dict[str, Any]) -> None:
 
     def remember_event(response):
         def item(request):
-            s.event_ids["user37"] = _shown_event(request.messages, user_text[:40])
+            s.event_ids["user37"] = _shown_event(request.messages, user_text.rstrip())
             return response(request)
 
         return item

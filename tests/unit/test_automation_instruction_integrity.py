@@ -72,15 +72,16 @@ async def test_long_task_persists_and_reaches_original_main_agent(database, tmp_
     assert result.version_id == updated.version_id
     assert len(requests) == 1
 
+    encoded = json.dumps(instruction, ensure_ascii=False)
     submitted = [
         part["text"]
         for message in requests[0]["contents"]
         for part in message["parts"]
-        if message["role"] == "user" and "text" in part and instruction in part["text"]
+        if message["role"] == "user" and "text" in part and encoded in part["text"]
     ]
     assert len(submitted) == 1
-    assert submitted[0].endswith(goal)
-    assert submitted[0].count(goal) == 1
+    assert json.loads(submitted[0].splitlines()[-1]) == goal
+    assert submitted[0].count(encoded) == 1
     async with database.read_session() as reader:
         saved = await reader.get(AutomationVersionModel, result.version_id)
         assert json.loads(saved.script_json) == updated.script

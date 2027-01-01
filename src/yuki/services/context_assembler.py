@@ -18,7 +18,7 @@ from yuki.conversation.scope import (
 from yuki.conversation.scope_models import ConversationCoverageError, ConversationPromptSnapshot
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.conversations import ConversationScope, ScopeType
-from yuki.domain.messages import ChatMessage, InboundMessage
+from yuki.domain.messages import ChatMessage, InboundMessage, prompt_json
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.event_prompt import ChatEventPromptRenderer
 from yuki.memory.episode_index import EpisodeIndex
@@ -144,7 +144,7 @@ class ContextAssembler:
                 "scene": "群聊" if identity.scope_type is ScopeType.GROUP else "私聊",
                 "platform": identity.platform,
             },
-            current_override=ChatMessage("user", content),
+            current_override=ChatMessage("user", prompt_json(content) if content else ""),
             projection_scope="main",
         )
         if snapshot.read_version is not None and not await self._ledger.read_version_matches(
@@ -460,10 +460,7 @@ class ContextAssembler:
             }
         return ChatMessage(
             role="user",
-            content=(
-                "External event wakeup\n"
-                + json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            ),
+            content="External event wakeup\n" + prompt_json(payload, sort_keys=True),
         )
 
     async def _validate_history_source(

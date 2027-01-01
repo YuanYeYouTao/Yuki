@@ -14,7 +14,7 @@ Compose 将 `webui-config/` 可写挂到 `/app/webui-config`，`scripts/start.sh
 [`config/control-operators.example.toml`](../../config/control-operators.example.toml)。
 实际 token 放在声明所指的服务器环境变量中。CLI 从 `YUKI_CONTROL_CREDENTIAL`
 取得同一凭据，以 `Authorization: Bearer …` 逐次认证。未配置 operator 时不产生 operator 身份；
-operator 角色只作描述，能力逐项声明。operator 不能凭管理权限以某个 Person 发言。
+operator 角色只作描述，能力逐项声明。operator 凭据本身不能作为聊天设备发言。
 
 超管人物的个人聊天设备可用现有 `purpose=chat` token 调用同一管理 API，能力等于
 `SUPERUSER_CAPABILITIES`；普通人物仍按逐项能力返回 403，connector token 不接受。
@@ -85,6 +85,10 @@ sidecar 密钥及注入客户端；健康检查不创建模型调用，也不返
 轨迹查询使用内部事件 ID 与原 turn/Work ID，按有效期过滤，使用 `after` 与 `limit`
 续读；正文单独授权。它不读取私有恢复 journal，也不制造恢复或重新发送资格。
 
+插件的 `manifest_hash` 绑定规范化清单和插件目录的 Python 源码，取值范围见[插件清单](../plugin-development/manifest.md#哈希与重新批准)。
+本地审阅的版本与服务端 `inspect` 结果核对后，可以用 `plugin approve --revision` 提交所见记录版本。
+批准后启用时使用批准回执中的新版本。清单或源码变更时重新发现和审批，单独停用再启用同一版本不改原批准时间。
+
 [身份操作](../../src/yuki/admin/operations/identity.py)按下列对象核验版本。归属阶段的状态见[主体与身份](canonical-runtime.md#永久主体与身份)。
 
 - 创建 Person 时 HTTP 传 `expected_revision=0`，CLI 自动填入。新 Person 的 revision 为 1。
@@ -94,7 +98,12 @@ sidecar 密钥及注入客户端；健康检查不创建模型调用，也不返
 - `POST /bindings/{id}/transfer` 只传 `request_id` 与 `to_person`。换人保留旧阶段与原会话，旧主动路由暂停，未来消息沿新归属。停用的外部 Binding 仍可转移。服务器生成的 App/ACP 账号不能手动挂接或转给他人。
 - 配对码、撤销、删除设备、遗忘、人物归并和改名均使用 `request_id`，不传 revision。签发码可选 `purpose=chat|connector`，缺省为 `chat`。
 
-配对码明文只返回一次；相同请求重放返回原码 ID 与到期时间，不能取回明文。operator 经
+当前超级管理员的聊天设备、获授 `identity.client.pair` 的 operator 可以通过
+`POST /persons/{id}/client-pair` 为指定人物代配。签发记录认实际管理主体。兑换 chat 码后，
+新设备以目标 Person 身份聊天，使用目标人物的当前权限。connector 码仍只配对电脑。
+这项管理能力与原生私聊本人取码的适用入口不同。
+
+配对码明文只返回一次。相同请求重放返回原码 ID 与到期时间，不能取回明文。operator 经
 `client-pair` 签发的码 24 小时内有效，一次兑换；安装器与 `deploy/pair.sh` 都走这里。
 
 ## 人物归并与名称

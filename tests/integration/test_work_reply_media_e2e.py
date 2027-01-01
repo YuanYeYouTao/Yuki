@@ -168,12 +168,11 @@ async def test_moved_answer(database, telegram_env, evidence, kind):
         assert current["state"] == "queued"
         control.adopt(await repo.transition(control.lease, owner, current["revision"], "running"))
         (message,) = await control.take_inputs("attempt")
-        rendered = message.content
+        rendered = json.loads(message.content.split("\n", 1)[1])
         if kind == "mixed":
-            signal = json.loads(rendered.split("\n", 1)[1])
-            assert "另行处理" in signal["observation"]
-            assert list(signal["answers"]) == [str(event.id)]
-            rendered = signal["answers"][str(event.id)]
+            assert "另行处理" in rendered["observation"]
+            assert list(rendered["answers"]) == [str(event.id)]
+            rendered = rendered["answers"][str(event.id)]
     finally:
         await repo.release(control.lease)
     evidence.update(

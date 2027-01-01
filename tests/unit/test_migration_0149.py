@@ -148,6 +148,9 @@ def test_0149_preserves_original_paid_rows_and_old_credentials_stay_chat(upgrade
         finally:
             await database.close()
 
+    # The checks above apply to 0149. Exercise today's device writer only on
+    # the schema it runs against, preserving those original credentials.
+    command.upgrade(Config("alembic.ini"), "head")
     asyncio.run(authenticate())
 
 

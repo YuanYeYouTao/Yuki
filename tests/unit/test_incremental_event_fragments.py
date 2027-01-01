@@ -140,8 +140,8 @@ def test_duplicate_reference_ids_keep_last_metadata_and_original_mention_snapsho
         ),
     )
     rendered = ChatEventPromptRenderer(self_name="Yuki").render_reference_event(focus)
-    assert "提及:原Yuki/@{account:old-account},新Yuki/@{account:new-account}" in rendered
-    assert rendered.endswith(">@原Yuki @新Yuki")
+    assert '提及:"原Yuki"/@{account:old-account},"新Yuki"/@{account:new-account}' in rendered
+    assert rendered.endswith('>"@原Yuki @新Yuki"')
 
 
 def _item(identifier, text="原正文"):

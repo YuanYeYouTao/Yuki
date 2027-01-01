@@ -147,7 +147,7 @@ async def test_own_sent_line_reaches_next_request_as_model_line(
     role, text, _ = own[0]
     assert role == ("model" if protocol == "gemini" else "assistant")
     assert f"presence:{sent.author_presence_id}" in text
-    assert f"#{sent.id}>{REPLY}" in text
+    assert f"#{sent.id}>{json.dumps(REPLY)}" in text
     # The model line sits in the public history, before the current trigger.
     assert items.index(own[0]) < next(
         index for index, (_, value, _) in enumerate(items) if NEXT in value

@@ -213,7 +213,7 @@ def _assert_paired_resume_on_current_composition(entry, resumed_request, current
     assert runtime_blocks(resumed_request)[0]["goal"] == current_goal
     assert entry["mentions_absent_runtime_material"] is False
     user_texts = [m.content or "" for m in resumed_request.messages if m.role == "user"]
-    assert any(text.endswith("继续原 Work。") for text in user_texts)
+    assert any(text.endswith('"继续原 Work。"') for text in user_texts)
     assert not any(m.tool_calls or m.role == "tool" for m in resumed_request.messages)
     evidence = [
         json.loads(text) for text in (t.strip() for t in user_texts) if text.startswith(EVIDENCE)
@@ -329,7 +329,7 @@ async def test_f4_first_due_activation_still_carries_runtime_context_and_goal(da
     assert (block["automation_id"], block["run_id"]) == (case.row.id, result.id)
     assert block["created_at"] is not None and block["scheduled_for"] is not None
     assert block["current_time"]
-    assert first_request.messages[-1].content.endswith(goal)
+    assert first_request.messages[-1].content.endswith(json.dumps(goal, ensure_ascii=False))
     assert result.status is RunStatus.SUCCEEDED
 
     RESULTS["F4_first_due_activation"] = {
@@ -338,7 +338,9 @@ async def test_f4_first_due_activation_still_carries_runtime_context_and_goal(da
         "has_created_at": block["created_at"] is not None,
         "has_scheduled_for": block["scheduled_for"] is not None,
         "has_current_time": bool(block["current_time"]),
-        "ends_with_goal": first_request.messages[-1].content.endswith(goal),
+        "ends_with_goal": first_request.messages[-1].content.endswith(
+            json.dumps(goal, ensure_ascii=False)
+        ),
         "final_run_status": result.status.value,
     }
 
@@ -376,7 +378,7 @@ async def test_f5_contract_changed_new_chain_resume_prepares_fresh_runtime_conte
         "resume_runtime_context_count": len(resumed_blocks),
         "fresh_runtime_context_has_current_goal": block["goal"] == current_goal,
         "mentions_absent_runtime_material": any(FORBIDDEN_PHRASE in text for text in user_texts),
-        "trigger_present": any(text.endswith("继续原 Work。") for text in user_texts),
+        "trigger_present": any(text.endswith('"继续原 Work。"') for text in user_texts),
         "final_run_status": finished_run.status.value,
         "model_requests": finished_work["model_requests"],
     }

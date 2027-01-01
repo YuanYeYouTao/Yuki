@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -385,7 +384,7 @@ async def test_round_crossing_the_trigger_compacts_public_history_once(
     assert following[0]["parts_on_wire"] == [part.split()[0] for part in SENDS]
     # The round's trigger message is one history event (Work listings quote
     # the goal separately).
-    assert len(re.findall(r"#\d+>WORK_GOAL: deliver every part", following[0]["text"])) == 1
+    assert following[0]["text"].count('>"WORK_GOAL: deliver every part') == 1
 
     # C4: receipts and accounting.
     rows = facts["rows"]

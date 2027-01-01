@@ -33,7 +33,7 @@ REBUILD_REASONS = frozenset(
         "capacity",
         "deleted_event",
         "source_changed",
-        # The character display name or timezone the event renderer reads changed.
+        # The event format, character display name or timezone changed.
         "renderer_settings",
         # Migration 0171: windows frozen before event rendering became pure.
         "event_render_purity",
@@ -47,7 +47,9 @@ def projection_context_key(
     """One epoch's renderer contract: a settings change is an explicit rebuild."""
     return hashlib.sha256(
         json.dumps(
-            [conversation_id, generation, self_name, timezone],
+            # Raw event fields now use single-line JSON. Leave selected summaries
+            # and the original protocol of already paid requests untouched.
+            [conversation_id, generation, self_name, timezone, "json_fields"],
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")

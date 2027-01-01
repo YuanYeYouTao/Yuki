@@ -12,8 +12,9 @@ from typing import Self
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
+from yuki.plugin_host.source import PluginSource
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION, is_api_compatible
 from yuki_plugin_sdk.errors import ManifestValidationError
 from yuki_plugin_sdk.models import PluginResourceLimits, StrictModel
@@ -57,6 +58,9 @@ class ManifestLimits(PluginResourceLimits):
 
 
 class PluginManifest(StrictModel):
+    _source: PluginSource = PrivateAttr()
+    _manifest_hash: str = PrivateAttr()
+
     id: str
     name: str = Field(min_length=1, max_length=128)
     version: str
@@ -155,14 +159,23 @@ class PluginManifest(StrictModel):
         return self
 
     @property
+    def source(self) -> PluginSource:
+        return self._source
+
+    @property
     def manifest_hash(self) -> str:
+        """Existing installation and grant key, including the reviewed code."""
+        return self._manifest_hash
+
+    def _read_source(self, root: Path) -> None:
+        self._source = PluginSource.read(root, self.entrypoint_parts[0])
         payload = json.dumps(
-            self.model_dump(mode="json"),
+            {"manifest": self.model_dump(mode="json"), "python": self._source.digests()},
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        self._manifest_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     @property
     def entrypoint_parts(self) -> tuple[str, str]:
@@ -214,6 +227,10 @@ def load_manifest(
         directory_name = manifest_path.parent.name
     if directory_name is not None and directory_name != manifest.id:
         raise ManifestValidationError("plugin directory name must match manifest id")
+    try:
+        manifest._read_source(manifest_path.parent)
+    except (OSError, ValueError) as exc:
+        raise ManifestValidationError("invalid plugin module source") from exc
     return manifest
 
 

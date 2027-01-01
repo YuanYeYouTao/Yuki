@@ -9,7 +9,6 @@ QQ transport are scripted boundaries; Main, Social, SQLite and projection are re
 """
 
 import json
-import re
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -22,6 +21,7 @@ from tests.support.compact_delivery_evidence import compact_evidence as evidence
 from tests.support.correctness_wire import wire
 from tests.support.event_seed import seed_scoped_event
 from tests.support.fixed_contract_fixture import bind_main_contract
+from tests.support.prompt_events import plain_events
 from tests.support.social_identity_cases import social_env
 
 from yuki.domain.conversations import ConversationScope
@@ -388,13 +388,14 @@ async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
         else:
             assert "work_id" not in states[-1]
         headers = [
-            match.group(1)
+            identity
             for item in request.messages
             if item.role == "user"
-            for match in re.finditer(r"#(\d+)>" + re.escape(question), item.content or "")
+            for identity, text in plain_events(item.content or "")
+            if text == question
         ]
         assert headers, "Normal Main must retain the actual activation source and its question"
-        evidence.setdefault("normal_sources", []).append([int(identity) for identity in headers])
+        evidence.setdefault("normal_sources", []).append(headers)
         if prior_read and active is None:
             # The admitting read will be covered, while its Work remains current.
             return _tool("read_chat", {"limit": 1}, "initial-read")

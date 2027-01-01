@@ -93,7 +93,7 @@ class _SetupDraft:
     environment: dict[str, str]
     protocol: str
     flash_enabled: bool
-    pending_plugins: tuple[str, ...] | None = None
+    pending_plugins: dict[str, str] | None = None
     initial: bool = False
     platforms: dict[str, PlatformChange] = field(default_factory=dict)
 
@@ -598,7 +598,7 @@ def _page_plugin(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
             ui, paths, environment, initial=not paths.env.is_file()
         )
     else:
-        draft.pending_plugins = None if not paths.env.is_file() else ()
+        draft.pending_plugins = None if not paths.env.is_file() else {}
 
 
 def _page_automation(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
@@ -917,13 +917,13 @@ def _select_plugins(
     environment: dict[str, str],
     *,
     initial: bool,
-) -> tuple[str, ...]:
+) -> dict[str, str]:
     discovery = PluginDiscovery(
         paths.root / "plugins",
         yuki_version=__version__,
         plugin_api=PLUGIN_API_VERSION,
     )
-    selected: list[str] = []
+    selected: dict[str, str] = {}
     found = discovery.discover()
     valid = tuple(item.manifest for item in found if item.manifest is not None)
     invalid = tuple(item for item in found if item.manifest is None)
@@ -931,7 +931,7 @@ def _select_plugins(
         ui.warning(f"跳过无效插件目录：{item.record.directory.name}")
     if not valid:
         ui.disabled("没有发现可批准的插件")
-        return ()
+        return {}
     states = (
         {}
         if initial
@@ -949,28 +949,33 @@ def _select_plugins(
         approved_matches = bool(
             state is not None
             and state.enabled
+            and state.manifest_hash == manifest.manifest_hash
             and (
                 state.approved_permissions is None
                 or tuple(sorted(state.approved_permissions)) == requested
             )
         )
         ui.line(f"插件：{manifest.name} {manifest.version} ({manifest.id})")
+        ui.line(f"  代码与清单版本：{manifest.manifest_hash}")
         ui.line(f"  请求权限：{permissions}")
-        ui.line(f"  当前状态：{'已批准并启用' if approved_matches else '关闭'}")
+        status = "关闭"
+        if state is not None and state.enabled:
+            status = "待应用" if state.approved_permissions is None else "已批准并启用"
+        ui.line(f"  当前状态：{status}")
         if state is not None and state.enabled and not approved_matches:
-            ui.warning("插件权限或 Manifest 已变化；旧批准不会沿用，需重新批准。")
+            ui.warning("插件代码、清单或获批权限已变化，请重新审阅后批准。")
         action = ui.choose(
             "  本次处理",
             (
                 ("keep", "保持当前状态"),
-                ("enable", "批准当前权限并启用"),
+                ("enable", "批准当前代码、清单和权限并启用"),
                 ("disable", "关闭"),
             ),
             default="keep",
         )
         if action == "enable" or (action == "keep" and approved_matches):
-            selected.append(manifest.id)
-    return tuple(selected)
+            selected[manifest.id] = manifest.manifest_hash
+    return selected
 
 
 def _load_current_configuration(
@@ -1009,7 +1014,7 @@ def _render_summary(
     protocol: str,
     flash_enabled: bool,
     *,
-    pending_plugins: tuple[str, ...] | None,
+    pending_plugins: dict[str, str] | None,
 ) -> None:
     ui.line("管理入口：operator CLI；超级管理员资格保存在 Person")
     ui.line(f"主模型协议：{protocol}")

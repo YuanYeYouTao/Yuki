@@ -351,7 +351,7 @@ async def test_trigger_freezes_its_pure_form_and_survives_mid_round_compact(
         snapshot = context["reply_text"]
         assert QUOTED in snapshot and "quoted.csv" in snapshot
         assert "回复:账本外消息" in pure and QUOTED not in pure
-        assert f"[回复的消息]\n{snapshot}" in tail
+        assert f"[回复的消息]\n{json.dumps(snapshot, ensure_ascii=False)}" in tail
         assert "[本轮附件索引]" in tail
         (item,) = [entry for entry in read_chat["events"] if entry["event_id"] == trigger.id]
         assert item["quote"] == snapshot
@@ -445,7 +445,7 @@ async def test_cause_envelopes_name_only_event_ids_across_space_rename(database,
     )
     assert after == before
     relay_line, plugin_line = before[relay.event.id], before[proactive.event.id]
-    assert f"|转达:#{request.event.id}>RELAYED_LINE" in relay_line, relay_line
+    assert f'|转达:#{request.event.id}>"RELAYED_LINE"' in relay_line, relay_line
     assert f"｜主动消息｜由外部事件 #{external.event.id} 触发]\n" in plugin_line, plugin_line
     for line in (relay_line, plugin_line):
         assert "RENAMED_SPACE" not in line and "weather" not in line and "来自群" not in line

@@ -47,7 +47,6 @@ from yuki.domain.messages import (
     OutboundMedia,
     OutboundMessage,
     OutboundSendReceipt,
-    sanitize_input,
 )
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.domain.tool_actor import notification_actor
@@ -712,7 +711,7 @@ class ChatService:
         sender: OutboundSender,
         *,
         runtime_snapshot: RuntimeConfigSnapshot | None = None,
-        attachment_text: str = "",
+        tail: ChatMessage | None = None,
         turn_token: TurnToken | None = None,
         turn_snapshot: ConversationTurnSnapshot | None = None,
         ordinary_inputs: OrdinaryContextReader | None = None,
@@ -722,7 +721,7 @@ class ChatService:
         with self.runtime.executions.track():
             arguments: dict[str, Any] = dict(
                 runtime_snapshot=runtime_snapshot,
-                attachment_text=attachment_text,
+                tail=tail,
                 turn_token=turn_token,
                 turn_snapshot=turn_snapshot,
                 ordinary_inputs=ordinary_inputs,
@@ -740,7 +739,7 @@ class ChatService:
         sender: OutboundSender,
         *,
         runtime_snapshot: RuntimeConfigSnapshot | None = None,
-        attachment_text: str = "",
+        tail: ChatMessage | None = None,
         turn_token: TurnToken | None = None,
         turn_snapshot: ConversationTurnSnapshot | None = None,
         ordinary_inputs: OrdinaryContextReader | None = None,
@@ -912,7 +911,7 @@ class ChatService:
                     profile,
                     content,
                     runtime_config,
-                    attachment_text=attachment_text,
+                    tail=tail,
                     turn_snapshot=turn_snapshot,
                     ordinary_inputs=ordinary_inputs,
                 )
@@ -1126,7 +1125,7 @@ class ChatService:
         content: str,
         runtime: RuntimeConfigSnapshot,
         *,
-        attachment_text: str = "",
+        tail: ChatMessage | None = None,
         turn_snapshot: ConversationTurnSnapshot | None = None,
         ordinary_inputs: OrdinaryContextReader | None = None,
     ) -> tuple[
@@ -1154,9 +1153,6 @@ class ChatService:
                 current_work_control.get(),
                 recovery_contract=partial(self.runtime.main_turns.recovery_contract, runtime),
             )
-        # The trigger is sent and frozen in its pure event form; prepared quotes,
-        # attachment indexes and voice material ride after it, like an interjection.
-        tail = self.ordinary_input_message(inbound, content, attachment_text=attachment_text)
 
         async def validate_preparation() -> None:
             if not await self.validate_turn_snapshot(turn_snapshot):
@@ -1181,37 +1177,6 @@ class ChatService:
             composition.observation_boundary,
             composition.public_compaction,
         )
-
-    @staticmethod
-    def ordinary_input_message(
-        inbound: InboundMessage,
-        content: str,
-        *,
-        attachment_text: str = "",
-    ) -> ChatMessage | None:
-        # Plain text is already present in its original public event fragment.
-        # Prepared quotes/media belong only to this business request's tail.
-        if not attachment_text and content == sanitize_input(inbound.text):
-            return None
-        return ChatService._with_input_material(
-            ChatMessage("user", f"#{inbound.source_event_id}>{content}"),
-            attachment_text=attachment_text,
-        )
-
-    @staticmethod
-    def _with_input_material(
-        current: ChatMessage,
-        *,
-        attachment_text: str,
-    ) -> ChatMessage:
-        if attachment_text:
-            current = replace(
-                current,
-                content=(current.content or "")
-                + "\n[本轮附件资料：截断表示仅提供部分内容。]\n"
-                + attachment_text,
-            )
-        return current
 
     def _context_validator(  # noqa: C901
         self,

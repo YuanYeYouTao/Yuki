@@ -1355,18 +1355,15 @@ async def test_next_turn_reads_the_chat_from_the_cache(database, monkeypatch, tm
         ]
     for body, question in zip(turns, ("first", "second", "third"), strict=True):
         line, state = body["input"][-2:]
-        assert line["role"] == "user" and line["content"].endswith(f"{question} question")
+        assert line["role"] == "user" and line["content"].endswith(
+            json.dumps(f"{question} question")
+        )
         assert state["role"] == "developer" and "<runtime_context>" in state["content"]
         assert "question" not in state["content"] and "line" not in state["content"]
         # Nothing is lost or repeated: each line of the chat stands exactly once.
         text = "\n".join(str(item.get("content")) for item in body["input"][1:])
         assert text.count(f"{question} question") == 1
-    assert all(
-        str(turns[2]["input"]).count(f"other line {number}'")
-        + str(turns[2]["input"]).count(f"other line {number}\\n")
-        == 1
-        for number in range(20, 50)
-    )
+    assert all(text.count(json.dumps(f"other line {number}")) == 1 for number in range(20, 50))
     RESULTS["I1_I2_chat_cache"] = {
         "input_items": [len(body["input"]) for body in turns],
         "cached_items": reused,

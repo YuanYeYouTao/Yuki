@@ -1,4 +1,4 @@
-"""Manifest-hash-bound plugin permission approval contracts."""
+"""Permission approval for a specific plugin manifest and source snapshot."""
 
 from __future__ import annotations
 

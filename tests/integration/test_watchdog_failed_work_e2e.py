@@ -252,7 +252,7 @@ async def _resume(scene: FailScene, identity: str, key: str) -> int:
     def handoff(request):
         nonlocal event_id
         event_id = current_work_control.get().source.trigger_event_id
-        assert f"#{event_id}>{text}" in _plain(request)
+        assert f"#{event_id}>{json.dumps(text, ensure_ascii=False)}" in _plain(request)
         return _call("manage_task", {"action": "resume", "id": identity, "event_id": event_id}, key)
 
     await scene.turn(text, key, [handoff])

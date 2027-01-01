@@ -37,7 +37,7 @@ chmod -R a+rX plugins/github-monitor
 
 ## 安装方流程
 
-安装方必须审阅源码和 Manifest，复制目录，执行 `discover/inspect/permissions`，再明确 `approve` 和 `enable`。升级后 Manifest 哈希改变，旧批准自动失效。
+安装方必须审阅源码和 Manifest，复制目录，执行 `discover/inspect/permissions`，再明确 `approve` 和 `enable`。清单或入口源码变化后，重新发现并批准[对应版本](manifest.md#哈希与重新批准)。
 
 不要宣传“可安全运行任意第三方插件”。当前版本是本地可信、同进程模型；强隔离需要未来独立进程运行时。
 

@@ -184,6 +184,11 @@ class PluginInstallationRepository:
                 row.entrypoint = entrypoint[:255]
                 row.requested_permissions_json = requested_json
                 row.updated_at = next_updated_at(row.updated_at, timestamp)
+                if row.status == "invalid":
+                    # A missing/invalid directory was restored. The original
+                    # grant still names only its version, and never re-enables it.
+                    row.status = "disabled" if row.approved_at else "pending_approval"
+                    row.last_error_category = None
                 if approval_changed:
                     row.status = "pending_approval"
                     row.enabled = False

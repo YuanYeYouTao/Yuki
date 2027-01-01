@@ -10,14 +10,13 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Protocol
 
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from yuki.persistence.database import _complete, write_failure_phase
 from yuki.persistence.unit_of_work import state_revision
-from yuki.plugin_host.discovery import DiscoveredPlugin
+from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
 from yuki.plugin_host.loader import LoadedPlugin, PluginLoader
@@ -53,10 +52,6 @@ class PluginManagementRejected(PluginApprovalError):
 
 
 logger = logging.getLogger(__name__)
-
-
-class PluginDiscoverySource(Protocol):
-    def discover(self) -> tuple[DiscoveredPlugin, ...]: ...
 
 
 PluginContextFactory = Callable[
@@ -174,7 +169,7 @@ class PluginManager:
         self,
         *,
         enabled: bool,
-        discovery: PluginDiscoverySource,
+        discovery: PluginDiscovery,
         installations: PluginInstallationRepository,
         loader: PluginLoader,
         extensions: ExtensionRegistry,
@@ -294,6 +289,17 @@ class PluginManager:
         if failure is not None:
             raise failure
 
+    async def _check_version(
+        self, available: _AvailablePlugin, record: PluginInstallationRecord
+    ) -> None:
+        current = await asyncio.to_thread(self._discovery.inspect, available.root)
+        if (
+            current.manifest is None
+            or current.manifest.manifest_hash != record.manifest_hash
+            or available.manifest.manifest_hash != record.manifest_hash
+        ):
+            raise PluginManagementRejected("plugin source or manifest changed; discover it again")
+
     async def approve(
         self,
         plugin_id: str,
@@ -318,8 +324,7 @@ class PluginManager:
                     error_category="plugin_not_discovered",
                 )
                 raise PluginManagementRejected("plugin is not currently discovered")
-            if record.manifest_hash != available.manifest.manifest_hash:
-                raise PluginManagementRejected("plugin manifest changed; discover it again")
+            await self._check_version(available, record)
             selected = self._normalize_permissions(permissions)
             if selected is None:
                 selected = tuple(permission.value for permission in available.manifest.permissions)
@@ -365,8 +370,7 @@ class PluginManager:
                 raise PluginRevisionConflict("plugin revision changed")
             if available is None or record is None:
                 raise PluginManagementRejected("plugin is not currently discovered")
-            if record.manifest_hash != available.manifest.manifest_hash:
-                raise PluginManagementRejected("plugin approval is stale")
+            await self._check_version(available, record)
             enabled = await self._installations.set_enabled(plugin_id, enabled=True)
             if enabled is None:
                 raise PluginApprovalError("plugin is not installed")
@@ -490,18 +494,19 @@ class PluginManager:
         async with self._lock:
             record = await self._installations.get(plugin_id)
             available = self._available.get(plugin_id)
+            current = (
+                (await asyncio.to_thread(self._discovery.inspect, available.root)).manifest
+                if available is not None
+                else None
+            )
             managed = self._running.get(plugin_id)
             return diagnose_plugin(
                 plugin_id,
                 system_enabled=self._enabled,
                 record=record,
-                available_hash=(None if available is None else available.manifest.manifest_hash),
+                available_hash=current.manifest_hash if current else None,
                 available_permissions=(
-                    None
-                    if available is None
-                    else frozenset(
-                        permission.value for permission in available.manifest.permissions
-                    )
+                    frozenset(p.value for p in current.permissions) if current else None
                 ),
                 running=managed is not None,
                 extension_count=len(self._extensions.list(plugin_id=plugin_id)),
@@ -511,7 +516,7 @@ class PluginManager:
     async def _discover_unlocked(self) -> tuple[PluginInstallationRecord, ...]:
         if not self._enabled:
             return ()
-        discovered = self._discovery.discover()
+        discovered = await asyncio.to_thread(self._discovery.discover)
         old_records = {record.plugin_id: record for record in await self._installations.list_all()}
         available: dict[str, _AvailablePlugin] = {}
         persisted: list[PluginInstallationRecord] = []

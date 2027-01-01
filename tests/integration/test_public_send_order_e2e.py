@@ -21,7 +21,6 @@ records, for each later request, the event IDs of the visible public messages in
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from sqlalchemy import select
@@ -29,6 +28,7 @@ from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_model_invocation_request_kind_e2e import chained
 from tests.integration.test_work_wake_rule_e2e import _calls
 from tests.support.fixed_contract_fixture import bind_main_contract
+from tests.support.prompt_events import plain_events
 from tests.support.social_identity_cases import social_env
 
 from yuki.domain.messages import ChatResponse
@@ -40,12 +40,12 @@ OUT = Path("test-results/public-send-order")
 
 def _ids(request, marker: str) -> list[tuple[int, str]]:
     """Visible public messages carrying a marker, as (event id, marker) in request order."""
-    out = []
-    for message in request.messages:
-        for identity, text in re.findall(r"(?m)^#(\d+)>(\S+)", message.content or ""):
-            if text.startswith(marker):
-                out.append((int(identity), text))
-    return out
+    return [
+        (identity, text)
+        for message in request.messages
+        for identity, text in plain_events(message.content or "")
+        if text.startswith(marker)
+    ]
 
 
 async def _run(database, tmp_path, scripts: dict[str, list], turns: list[str]):
