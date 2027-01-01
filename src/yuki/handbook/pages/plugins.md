@@ -16,7 +16,7 @@ keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插�
 
 1. 把插件文件夹放进部署目录的 `plugins`。
 2. `/ai admin plugin discover`，找到它。
-3. `/ai admin plugin show <插件ID>`，核对代码和清单的版本摘要，审阅源码和所需权限。
+3. `/ai admin plugin show <插件ID>`，核对版本摘要和所需权限，再到部署目录审阅清单和 Python 源码。
 4. `/ai admin plugin approve <插件ID> <权限1> <权限2>`，填写同意授予的权限。没有权限要授予时，可在管理终端使用 `yuki plugin approve <插件ID>`。
 5. `/ai admin plugin enable <插件ID>`。
 

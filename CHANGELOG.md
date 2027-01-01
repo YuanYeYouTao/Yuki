@@ -1,5 +1,25 @@
 # 更新日志
 
+## 4.2.3
+
+超级管理员可以在私聊里调整 Dream 预算，在群里标记机器人。Yuki 能戳一戳，也能给消息贴表情。升级前请停写并备份，升级后**重新审批并启用原有插件**。详见 [4.2.3 全部改动与 PR](docs/releases/v4.2.3.md) 和[升级指南](docs/upgrade-4.2.3.md)。
+
+Superusers can adjust Dream budgets in private and mark bot accounts in a group. Yuki can poke people and react to messages. Stop writes and back up before upgrading, then **review, approve and enable existing plugins again**. See the [full release notes and PRs](docs/releases/v4.2.3.en.md) and [upgrade guide](docs/upgrade-4.2.3.en.md).
+
+### 新功能 / New
+
+- 通过 SnowLuma 在 QQ 私聊和群聊里戳一戳，给 QQ 群消息贴表情。Telegram、飞书和 Lark 也支持表情回应。群内手动机器人标记只对当前群里的目标账号生效。
+- Use SnowLuma for QQ pokes and group reactions. Reactions also work on Telegram, Feishu and Lark. Manual bot marks apply only to the selected account in the current group.
+- 在线调整 Dream 的模型请求上限，查询并补跑因预算推迟的整理任务。
+- Change the Dream request budget without restarting and retry deferred work.
+
+### 修复与升级 / Fixes and upgrades
+
+- 配对请求重投时可沿用原回执。修复部分附件复制到工作区失败的问题，保留预览时看到的版本。
+- Redelivered pairing requests can reuse the original receipt. Shared attachments can be copied into a workspace while preserving the previewed version.
+- 数据库 `0191` → `0193`，Client API 23 → 24，设备协议 5 和 Plugin API 10.0 保持不变。插件批准同时核对清单与 Python 源码。
+- Database `0191` → `0193`, Client API 23 → 24. Device protocol 5 and Plugin API 10.0 are unchanged. Plugin approvals now cover the manifest and Python source.
+
 ## 4.2.2
 
 Yuki 可以分开选择搜索与读页服务，几项独立查询可以一起做，长任务和分段消息中断后也能按原回执接续。详见 [4.2.2 全部改动与 PR](docs/releases/v4.2.2.md)。从 4.2.1 升级前请按[升级指南](docs/upgrade-4.2.2.md)停写并备份。

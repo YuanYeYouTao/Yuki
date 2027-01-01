@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [string]$InstallDir = "",
-    [string]$Version = "4.2.2",
+    [string]$Version = "4.2.3",
     # $PROFILE is a PowerShell automatic variable; -Profile still works through the alias.
     [Alias("Profile")]
     [ValidateSet("", "lite", "headless", "desktop")]

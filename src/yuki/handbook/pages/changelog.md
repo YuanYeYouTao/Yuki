@@ -19,4 +19,4 @@ keywords: 更新日志, 更新了什么, 这次更新, 新功能, 新版本, 改
 
 ## 更早的版本
 
-看某一版的全部内容，打开 https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.2 ，把最后的版本号换掉。没有单独发布页的，在 https://github.com/YuanYeYouTao/Yuki/blob/main/CHANGELOG.md 里找。那时的功能有些后来删掉了，现在有什么以手册其他页为准。
+看某一版的全部内容，打开 https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.3 ，把最后的版本号换掉。没有单独发布页的，在 https://github.com/YuanYeYouTao/Yuki/blob/main/CHANGELOG.md 里找。那时的功能有些后来删掉了，现在有什么以手册其他页为准。

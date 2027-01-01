@@ -83,7 +83,9 @@ async def test_acquire_rechecks_generation_after_read_preparation(database, tmp_
     monkeypatch.setattr(database, "immediate_session", paused_writer)
     candidate = asyncio.create_task(repository.acquire(env.context.conversation_id, 1))
     try:
-        await asyncio.wait_for(prepared.wait(), 1)
+        candidate.add_done_callback(lambda _: prepared.set())
+        await prepared.wait()
+        assert not candidate.done()
         async with original_writer() as writer:
             await writer.execute(
                 update(CanonicalConversationModel)

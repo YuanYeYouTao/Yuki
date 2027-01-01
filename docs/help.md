@@ -2,9 +2,9 @@
 
 她会做什么、怎么跟她说、谁能用、每个 `/ai` 命令，都写在随包发布的[功能手册](../src/yuki/handbook/pages/)里，一个功能一页，Yuki 自己查的也是这一份。先看[命令一览](../src/yuki/handbook/pages/commands.md)和[设置](../src/yuki/handbook/pages/settings.md)，想知道她怎样运转看[整体组成](../src/yuki/handbook/pages/arch-overview.md)。本页只写部署者在服务器上要做的事。
 
-Yuki 4.2.2 的数据库版本为 `0191`，Client API 修订为 23，设备协议为 5，Plugin API 为 10.0。人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)。
+Yuki 4.2.3 的数据库版本为 `0193`，Client API 修订为 24，设备协议为 5，Plugin API 为 10.0。人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)。
 
-从 4.2.1 的 `0187` 升级，请先按 [4.2.2 升级指南](upgrade-4.2.2.md) 停写并备份。`0188` 为[出站计划](architecture/provider-output-boundary.md#升级与验收)保留原发送依据，旧记录不会因此补发。`0189` 允许从原事件取回个人客户端的请求号，缺少依据时保留未知。`0190` 和 `0191` 为个人工作和会话查询添加索引。
+从 4.2.2 的 `0191` 升级，请先按 [4.2.3 升级指南](upgrade-4.2.3.md) 停写并备份。`0192` 保存当前群的手动机器人标记，`0193` 让同一次配对请求重投时可以复用原回执。旧回执缺少来源时保持原样。**原有插件需重新发现、审阅、批准并启用**，批准范围现包括清单和 Python 源码。
 
 ## 安装与启动
 
@@ -135,7 +135,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 使用支持一键更新的 Desktop 时，先在「设置 → 连接 → 更新 Yuki」为对应连接开启「允许通过私聊更新」。私聊问“有哪些能更新”，再指定“只更新连接器”或“把可以更新的一起更新”。安装端回报结果后，可以问“上次更新好了吗”。只有网址配对的服务器仍需由主机管理员升级。
 
-从 4.2.0 升级请一并阅读 [4.2.1 升级指南](upgrade-4.2.1.md)，核对电脑文件共享范围。独立插件需要适配 [Plugin API 10.0](plugin-development/api-10.0-migration.md) 并重新批准。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 升级请先读 [4.2.0 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
+从 4.2.1 升级还请查看 [4.2.2 升级指南](upgrade-4.2.2.md) 中关于投递记录和回退的说明。从 4.2.0 升级请一并阅读 [4.2.1 升级指南](upgrade-4.2.1.md)，核对电脑文件共享范围。独立插件需要适配 [Plugin API 10.0](plugin-development/api-10.0-migration.md) 并重新批准。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 升级请先读 [4.2.0 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
 
 历史 `0048` bridge 仍按数据库真实来源处理，不能通过手工 stamp 跳过。`0097` 退役 Genie 表前需保全原 Work、发送回执及被引用音频；这些材料不是可随意删除的缓存。
 
@@ -147,8 +147,8 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 - 配置、Compose 文件、镜像 digest 和 Provider 登录目录
 - 宿主插件、协议对象、工具 artifacts、持久 Work 证据及被引用音频
 
-旧镜像无法直接使用 `0191`。只要有记录保留了 `dispatch_source_json`，`0188` 就会拒绝降至 `0187`。`0097` 与 `0102` 也会拒绝丢失事实的降级。请保留新消息、文件和回执，优先向前修复。不要手工标记版本、删除投递依据或单独换回旧数据库。
-备份、切换和核对步骤见 [4.2.2 升级指南](upgrade-4.2.2.md)。
+旧镜像无法直接使用 `0193`。降回 `0191` 会丢失新增的机器人标记和配对去重依据。只要有记录保留了 `dispatch_source_json`，`0188` 就会拒绝降至 `0187`。`0097` 与 `0102` 也会拒绝丢失事实的降级。请保留新消息、文件和回执，优先向前修复。不要手工标记版本、删除投递依据或单独换回旧数据库。
+备份、切换和核对步骤见 [4.2.3 升级指南](upgrade-4.2.3.md)。
 
 ## 故障排查
 
@@ -195,4 +195,4 @@ historical 0048 bridge。pre-3.8 数据库不能通过关闭检查强行启动�
 
 ## 发布与版本
 
-当前版本见 [4.2.2 发布说明](releases/v4.2.2.md)。[版本化 Docker Release](operations/versioned-docker-release.md) 说明如何检查标签和主线提交、验证镜像与部署包、测试迁移及重启。PR 的 Quality 检查覆盖源码与测试。
+当前版本见 [4.2.3 发布说明](releases/v4.2.3.md)。[版本化 Docker Release](operations/versioned-docker-release.md) 说明如何检查标签和主线提交、验证镜像与部署包、测试迁移及重启。PR 的 Quality 检查覆盖源码与测试。
