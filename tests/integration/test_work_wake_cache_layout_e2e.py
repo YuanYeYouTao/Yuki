@@ -258,6 +258,7 @@ from tests.support.correctness_wire import KINDS
 from tests.support.event_seed import seed_scoped_event
 from tests.support.fixed_contract_fixture import bind_main_contract
 from tests.support.person_forget import delete_person
+from tests.support.prompt_events import plain_events
 from tests.support.runtime_execution import make_child_executor, make_work_resumer
 from tests.support.social_identity_cases import social_env
 from tests.unit.test_history_dispatch_ownership import retry_due_now
@@ -437,8 +438,8 @@ def _notes(label: str, count: int) -> ChatResponse:
 
 
 def _shown_event(messages, text: str) -> int:
-    (identity,) = re.findall(r"(?m)^#(\d+)>" + re.escape(text), _text(messages))
-    return int(identity)
+    (identity,) = [i for i, body in plain_events(_text(messages)) if body == text]
+    return identity
 
 
 class Story:

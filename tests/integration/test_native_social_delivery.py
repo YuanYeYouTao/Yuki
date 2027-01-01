@@ -886,6 +886,11 @@ async def test_legacy_qq_file_caption_layout_t3_recovery_reads_original_ledger(
     control, capture, context = await prepare_paid_send(env, args)
     target = await env.service.target("space", {}, context)
     route = await env.service.send_route(target, context)
+    # Today's sender requires a retained plan until the native ACK is settled.
+    # Reproduce the old on-disk shape only after writing the original ledger.
+    message = TransportMessage(
+        media=TransportMedia("file", b"original legacy file", "legacy.txt", "text/plain")
+    )
     parent = await env.service.receipts.prepare(
         source_turn_id=context.turn_id,
         tool_call_id=context.call_id,
@@ -894,6 +899,7 @@ async def test_legacy_qq_file_caption_layout_t3_recovery_reads_original_ledger(
         target=target,
         payload=args,
         work_effect=capture,
+        prepared={"message": transport_payload(message)},
     )
     # The old producer reserved both actual wire steps before its original send.
     await reserve(
@@ -903,6 +909,7 @@ async def test_legacy_qq_file_caption_layout_t3_recovery_reads_original_ledger(
         {"target": target.model_dump(mode="json"), "arguments": args},
         count=2,
     )
+    operations = [parent.operation_id]
     capture_token = current_result_capture.set(capture)
     try:
         await env.service._effect(
@@ -912,18 +919,12 @@ async def test_legacy_qq_file_caption_layout_t3_recovery_reads_original_ledger(
             target,
             route,
             "send",
-            {
-                "message": TransportMessage(
-                    media=TransportMedia(
-                        "file", b"original legacy file", "legacy.txt", "text/plain"
-                    )
-                )
-            },
+            {"message": message},
             content="[文件: legacy.txt]",
             ledger_segments=({"type": "file", "data": {"artifact_id": artifact["artifact_id"]}},),
         )
         if caption_confirmed:
-            await env.service._effect(
+            caption = await env.service._effect(
                 "send_file_caption",
                 {"text": "原附言", "segments": None, "target": None},
                 replace(
@@ -939,10 +940,16 @@ async def test_legacy_qq_file_caption_layout_t3_recovery_reads_original_ledger(
                 content="原附言",
                 ledger_segments=({"type": "text", "data": {"text": "原附言"}},),
             )
+            operations.append(caption["operation_id"])
     finally:
         current_result_capture.reset(capture_token)
     try:
         env.registry.disconnect(env.bot)
+        async with database.immediate_session() as writer:
+            for operation_id in operations:
+                row = await writer.get(SocialOperationModel, operation_id)
+                assert row.event_id is not None
+                row.prepared_json = None
         recovered = json.loads(await WorkJournal(control.repository).effect_result(context.call_id))
         fact = execution_evidence(
             normalize_legacy_result(json.dumps(recovered), provider_id="core", tool_name="send"),

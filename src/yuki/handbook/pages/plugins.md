@@ -16,8 +16,8 @@ keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插�
 
 1. 把插件文件夹放进部署目录的 `plugins`。
 2. `/ai admin plugin discover`，找到它。
-3. `/ai admin plugin show <插件ID>`，看清它要什么权限。
-4. `/ai admin plugin approve <插件ID> <权限1> <权限2>`，把上一步看到的权限都写上。
+3. `/ai admin plugin show <插件ID>`，核对代码和清单的版本摘要，审阅源码和所需权限。
+4. `/ai admin plugin approve <插件ID> <权限1> <权限2>`，填写同意授予的权限。没有权限要授予时，可在管理终端使用 `yuki plugin approve <插件ID>`。
 5. `/ai admin plugin enable <插件ID>`。
 
 其他操作：`/ai admin plugin list|disable|configuration|configure`。
@@ -33,7 +33,7 @@ keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插�
 ## 限制
 
 - 插件和她在同一个程序里运行，权限批准管的是接口，不是隔离。只装你看过、信得过的代码。
-- 接口不兼容的插件不会加载。适配后的插件清单变了，要重新审阅权限、批准和启用。
+- 接口不兼容的插件不会加载。升级插件、只改代码或首次从旧版清单批准迁移时，都要重新发现、审阅、批准和启用。
 - 默认不启用插件系统。总开关是 `plugins.enabled`，目录是 `plugins.directory`，都要重启生效。看全部：`/ai admin config list plugins`。
 
 ## 在线调整插件运行设置

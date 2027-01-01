@@ -136,7 +136,7 @@ class SetupPaths:
 class SetupConfiguration:
     environment: dict[str, str]
     model_profiles: str
-    pending_plugins: tuple[str, ...] | None
+    pending_plugins: dict[str, str] | None
     write_model_profiles: bool = True
     operator_policy: str | None = None
     # The model bundle revision read with ``model_profiles``; the save checks it.
@@ -345,6 +345,7 @@ def require_migrated_model_profiles(paths: SetupPaths) -> None:
 
 @dataclass(frozen=True, slots=True)
 class PluginSetupState:
+    manifest_hash: str | None
     enabled: bool
     approved_permissions: tuple[str, ...] | None
 
@@ -626,8 +627,8 @@ def commit_configuration(  # noqa: C901
         targets[paths.pending] = (
             json.dumps(
                 {
-                    "schema_version": 1,
-                    "selected_plugins": list(configuration.pending_plugins),
+                    "schema_version": 2,
+                    "selected_plugins": configuration.pending_plugins,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -789,69 +790,82 @@ def _validate_snowluma_lifecycle_configuration(environment: Mapping[str, str]) -
         raise SetupValidationError("SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS 必须是 >= 1000 的整数")
 
 
-async def apply_pending_plugins(paths: SetupPaths, settings: Settings) -> int:  # noqa: C901
+def _pending_versions(paths: SetupPaths) -> dict[str, str | None]:
+    try:
+        payload = json.loads(paths.pending.read_text(encoding="utf-8"))
+        selected = payload["selected_plugins"]
+        if payload["schema_version"] == 1 and isinstance(selected, list):
+            # Before source-bound approval a selection identified only the plugin.
+            return dict.fromkeys(selected)
+        if payload["schema_version"] == 2 and isinstance(selected, dict):
+            return selected
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise SetupValidationError("待应用插件配置无效") from exc
+    raise SetupValidationError("待应用插件配置无效")
+
+
+def _verify_versions(selected: dict[str, str | None], available: dict[str, str]) -> None:
+    if any(not version or version != available.get(name) for name, version in selected.items()):
+        raise SetupValidationError("已选插件缺少批准版本或源码、清单有变化，请重新审阅并选择")
+
+
+async def apply_pending_plugins(paths: SetupPaths, settings: Settings) -> int:
     if not paths.pending.is_file():
         return 0
+    selected = _pending_versions(paths)
     lock = SQLiteApplicationLock(settings.sqlite_path)
     try:
         lock.acquire()
     except ApplicationAlreadyActiveError:
-        payload = json.loads(paths.pending.read_text(encoding="utf-8"))
-        if payload.get("schema_version") != 1 or not isinstance(
-            payload.get("selected_plugins"), list
-        ):
-            raise SetupValidationError("待应用插件配置无效") from None
-        selected = set(payload["selected_plugins"])
-        async with admin_client(settings) as client:
-            await plugin_mutation(client, "yuki", "discover")
-            rows = await read(client, "plugins")
-            if selected - {row["plugin_id"] for row in rows}:
-                raise SetupValidationError("选择的插件已不存在或 Manifest 无效") from None
-            changed = 0
-            for row in rows:
-                plugin_id = row["plugin_id"]
-                if plugin_id in selected:
-                    fields = await read(client, f"plugins/{plugin_id}")
-                    if (
-                        fields["status"] == "pending_approval"
-                        or not fields["manifest_hash_matches"]
-                        or set(fields["approved_permissions"])
-                        != set(fields["requested_permissions"])
-                    ):
-                        await plugin_mutation(
-                            client,
-                            plugin_id,
-                            "approve",
-                            permissions=fields["requested_permissions"],
-                        )
-                    if not row["enabled"]:
-                        await plugin_mutation(client, plugin_id, "enable")
-                        changed += 1
-                elif row["enabled"]:
-                    await plugin_mutation(client, plugin_id, "disable")
-                    changed += 1
-        paths.pending.unlink(missing_ok=True)
-        return changed
+        changed = await _apply_online_plugins(selected, settings)
     else:
         try:
-            return await _bootstrap_pending_plugins(paths, settings)
+            changed = await _bootstrap_pending_plugins(selected, settings)
         finally:
             lock.release()
+    paths.pending.unlink(missing_ok=True)
+    return changed
 
 
-async def _bootstrap_pending_plugins(paths: SetupPaths, settings: Settings) -> int:  # noqa: C901
-    if not paths.pending.is_file():
-        return 0
-    try:
-        payload = json.loads(paths.pending.read_text(encoding="utf-8"))
-        if payload.get("schema_version") != 1:
-            raise ValueError
-        raw_selected = payload.get("selected_plugins", [])
-        if not isinstance(raw_selected, list):
-            raise ValueError
-        selected = frozenset(str(item) for item in raw_selected)
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-        raise SetupValidationError("待应用插件配置无效") from exc
+async def _apply_online_plugins(selected: dict[str, str | None], settings: Settings) -> int:
+    async with admin_client(settings) as client:
+        await plugin_mutation(client, "yuki", "discover")
+        rows = {row["plugin_id"]: row for row in await read(client, "plugins")}
+        choices = {name: await read(client, f"plugins/{name}") for name in rows if name in selected}
+        _verify_versions(
+            selected,
+            {
+                name: item["manifest_hash"]
+                for name, item in choices.items()
+                if item["manifest_hash_matches"]
+            },
+        )
+        changed = 0
+        for name, item in choices.items():
+            revision = item["revision"]
+            approved = item["approval_valid"] and set(item["approved_permissions"]) == set(
+                item["requested_permissions"]
+            )
+            if not approved:
+                result = await plugin_mutation(
+                    client,
+                    name,
+                    "approve",
+                    permissions=item["requested_permissions"],
+                    revision=revision,
+                )
+                revision = result["revision"]
+            if not approved or not item["enabled"]:
+                await plugin_mutation(client, name, "enable", revision=revision)
+                changed += 1
+        for name, row in rows.items():
+            if name not in selected and row["enabled"]:
+                await plugin_mutation(client, name, "disable", revision=row["revision"])
+                changed += 1
+        return changed
+
+
+async def _bootstrap_pending_plugins(selected: dict[str, str | None], settings: Settings) -> int:
     discovery = PluginDiscovery(
         settings.plugin_directory,
         yuki_version=__version__,
@@ -861,13 +875,9 @@ async def _bootstrap_pending_plugins(paths: SetupPaths, settings: Settings) -> i
     repository = PluginInstallationRepository(database)
     changed = 0
     try:
-        manifests = tuple(
-            item.manifest for item in discovery.discover() if item.manifest is not None
-        )
-        known_ids = {manifest.id for manifest in manifests}
-        unknown = selected.difference(known_ids)
-        if unknown:
-            raise SetupValidationError("选择的插件已不存在或 Manifest 无效")
+        found = await asyncio.to_thread(discovery.discover)
+        manifests = tuple(item.manifest for item in found if item.manifest is not None)
+        _verify_versions(selected, {m.id: m.manifest_hash for m in manifests})
         for manifest in manifests:
             previous = await repository.get(manifest.id)
             record = await repository.upsert_discovered(
@@ -881,12 +891,12 @@ async def _bootstrap_pending_plugins(paths: SetupPaths, settings: Settings) -> i
                 requested_permissions=(permission.value for permission in manifest.permissions),
             )
             if manifest.id in selected:
-                requested = frozenset(permission.value for permission in manifest.permissions)
-                requires_change = (
-                    not record.enabled or frozenset(record.approved_permissions) != requested
-                )
-                if requires_change:
+                approved = record.approved_at is not None and set(
+                    record.approved_permissions
+                ) == set(record.requested_permissions)
+                if not approved:
                     await repository.approve(manifest.id)
+                if not approved or not record.enabled:
                     await repository.set_enabled(manifest.id, enabled=True)
                     changed += 1
             elif record.enabled:
@@ -897,7 +907,6 @@ async def _bootstrap_pending_plugins(paths: SetupPaths, settings: Settings) -> i
                 changed += 1
     finally:
         await database.close()
-    paths.pending.unlink(missing_ok=True)
     return changed
 
 
@@ -909,22 +918,10 @@ async def load_plugin_setup_states(
     """Read current or pending plugin choices without importing plugin code."""
 
     if paths.pending.is_file():
-        try:
-            payload = json.loads(paths.pending.read_text(encoding="utf-8"))
-            if payload.get("schema_version") != 1:
-                raise ValueError
-            raw_selected = payload.get("selected_plugins", [])
-            if not isinstance(raw_selected, list):
-                raise ValueError
-            return {
-                str(plugin_id): PluginSetupState(
-                    enabled=True,
-                    approved_permissions=None,
-                )
-                for plugin_id in raw_selected
-            }
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            raise SetupValidationError("待应用插件配置损坏；未执行任何插件状态变更") from exc
+        return {
+            name: PluginSetupState(manifest_hash=version, enabled=True, approved_permissions=None)
+            for name, version in _pending_versions(paths).items()
+        }
 
     database: Database | None = None
     try:
@@ -938,6 +935,7 @@ async def load_plugin_setup_states(
             await database.close()
     return {
         record.plugin_id: PluginSetupState(
+            manifest_hash=record.manifest_hash,
             enabled=record.enabled,
             approved_permissions=tuple(record.approved_permissions),
         )

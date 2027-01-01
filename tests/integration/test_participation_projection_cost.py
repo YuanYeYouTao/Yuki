@@ -112,7 +112,7 @@ async def test_jev_and_main_keep_the_same_named_mentions_in_original_positions(d
         main = ChatEventPromptRenderer(self_name="Yuki").reference_message(row)
 
         assert payload["focus"]["text"] == body
-        assert main.content.endswith(body)
+        assert main.content.endswith(json.dumps(body, ensure_ascii=False))
         assert event.author == event.target == row.author_person_id
         assert "Yuki" not in payload["focus"]["text"]
         assert not host._observer

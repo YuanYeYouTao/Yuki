@@ -148,7 +148,7 @@ async def test_retired_presence_is_member_and_quote_keeps_accepted_names(databas
     assert reply.message.mentions[1].presence_id == retired_id
     assert reply.message.mentions[0].person_id != old_person
     assert reply.message.reply_segments[0]["data"]["person_id"] == old_person
-    content = _input_content(reply.message, reply.message.text)
+    content = _input_content(reply.message.reply_text, reply.message.text, "")
     assert "@card-1002旧问题" in content and "@新群名片现在的问题" in content
     assert "伪造引用" not in content
 

@@ -116,7 +116,7 @@ uv run yuki plugin enable com.example.hello
 
 `approve` 不传 `--permission` 只批准空权限集合，不自动批准 Manifest 的全部请求。连接中断会保留并显示原请求编号；查原 Control 回执后再决定后续动作，不盲重发。`validate`、`test`、`docs` 仍可离线运行。`setup apply-pending` 在线时调用同一 Control 接口；仅在成功获取原应用排他锁后才进行停机 bootstrap。
 
-Manifest 哈希绑定批准状态。只要权限、入口、版本或其他 Manifest 字段变化，就必须重新审阅和批准。
+批准绑定[清单与源码版本](manifest.md#哈希与重新批准)。只改代码也要重新发现、审阅、批准并启用。安装向导会显示本次选择的版本摘要。提交后再改代码，或仍有旧版只记录插件名的待应用选择时，请重新运行配置向导并明确批准当前版本。
 
 Docker 部署默认把宿主的 `./plugins` 只读挂载到 `/app/plugins`：
 

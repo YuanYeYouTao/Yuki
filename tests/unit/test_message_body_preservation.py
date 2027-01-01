@@ -38,7 +38,7 @@ def test_history_preserves_body_inside_its_structured_event_envelope(body):
         author_person_id="original-person",
     )
     rendered = ChatEventPromptRenderer(self_name="Yuki").render_reference_event(row)
-    assert rendered.endswith(f"#91>{body}")
+    assert rendered.endswith(f'#91>"{body}"')
 
 
 def test_state_tail_and_control_character_cleanup_remain_separate_from_body():

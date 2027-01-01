@@ -496,9 +496,10 @@ class ScopedEventLedgerUnitOfWork:
             row = await reader.get(ChatEventModel, event_id)
             if row is None:
                 return False
+            event = _event_record(row)
             if expected_source is not None and (
-                source_revision(_event_record(row)) != source_revision(expected_source)
-                or _event_record(row).segments != expected_source.segments
+                source_revision(event) != source_revision(expected_source)
+                or event.segments != expected_source.segments
             ):
                 return False
             conversation = (
@@ -516,7 +517,7 @@ class ScopedEventLedgerUnitOfWork:
                 if row.audio_transcript:
                     return row.audio_transcript == normalized
             return _DerivedTextUpdate(
-                _event_record(row),
+                event,
                 _derived_source_token(conversation) if conversation is not None else None,
                 _derived_event_values(row),
             )
@@ -567,6 +568,9 @@ class ScopedEventLedgerUnitOfWork:
                     or (_derived_source_token(conversation) if conversation is not None else None)
                     != prepared.source_token
                 ):
+                    # A redacted mention can change the source without a new
+                    # group generation. Retry projection work for this event version only.
+                    expected_source = prepared.event
                     continue
                 # The writer has validated the exact snapshot; only bounded PK
                 # writes remain. No source scan or rendering occurs after flush.

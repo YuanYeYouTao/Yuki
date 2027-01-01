@@ -324,8 +324,9 @@ async def test_actual_main_http_separates_host_material_before_final_user_body(
             )
             assert joined.count("<runtime_context>") == joined.count("CURRENT_MATERIAL_VALUE") == 1
             assert joined.index("</runtime_context>") < joined.index("CURRENT_MATERIAL_VALUE")
-            assert joined.index("CURRENT_MATERIAL_VALUE") < joined.index(current.text)
-            assert joined.endswith(current.text) and texts[-1].endswith(current.text)
+            body = json.dumps(current.text, ensure_ascii=False)
+            assert joined.index("CURRENT_MATERIAL_VALUE") < joined.index(body)
+            assert joined.endswith(body) and texts[-1].endswith(body)
             assert texts[-3] + host + texts[-1] in joined
             async with database.read_session() as reader:
                 saved = await projection_record(

@@ -34,6 +34,7 @@ from yuki.domain.messages import (
     NativeToolEvent,
     ResponseCitation,
     ToolCall,
+    prompt_json,
 )
 from yuki.execution_trace.phases import turn_detail
 from yuki.execution_trace.tool_disposition import observed_execution
@@ -1020,11 +1021,7 @@ class TurnExecution:
     def _runtime_message(state: dict[str, Any]) -> ChatMessage:
         # Every prepared runtime context carries the absolute time it was prepared at.
         state = {"current_time": runtime_current_time(datetime.now(UTC)), **state}
-        content = (
-            "\n\n<runtime_context>\n"
-            + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
-            + "\n</runtime_context>\n\n"
-        )
+        content = f"\n\n<runtime_context>\n{prompt_json(state)}\n</runtime_context>\n\n"
         return ChatMessage("user", content, chat_span=(len(content), len(content)))
 
     async def _initial_host(self) -> _RequestHost | None:
@@ -1316,7 +1313,7 @@ class TurnExecution:
                 raise WorkCapacityError("model_request_capacity")
             if plan is None:
                 current = self.state.control.current if self.state.control is not None else None
-                focus = json.dumps(
+                focus = prompt_json(
                     {
                         "current_work": (
                             {"id": current["id"], "goal": current["goal"]}
@@ -1325,7 +1322,7 @@ class TurnExecution:
                         ),
                         "source_event_id": self.runtime.source_event_id,
                     },
-                    ensure_ascii=False,
+                    separators=None,
                 )
                 unobserved_tool_round = None
                 if recorded and (results := recorded[-1].get("results")):

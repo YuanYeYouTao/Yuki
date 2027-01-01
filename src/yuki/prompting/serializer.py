@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from yuki.domain.messages import prompt_json
 from yuki.prompting.models import PromptChannel, PromptContribution
 
 
@@ -25,11 +25,7 @@ def serialize_dynamic(contributions: tuple[PromptContribution, ...]) -> str:
             data = {key: value for key, value in data.items() if key != "scene"}
             if not data:
                 continue
-        value = (
-            data
-            if isinstance(data, str)
-            else json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
-        )
+        value = prompt_json(data, default=str)
         if contribution.id == "runtime.short_state":
             parts.append("短记录：" + value)
         elif contribution.channel is PromptChannel.PLUGIN:

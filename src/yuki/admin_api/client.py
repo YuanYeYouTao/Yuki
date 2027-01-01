@@ -137,9 +137,11 @@ async def plugin_mutation(
     action: str,
     *,
     permissions: list[str] | None = None,
+    revision: int | None = None,
 ) -> dict[str, Any]:
-    revision = (
-        0 if action == "discover" else (await read(client, f"plugins/{identity}"))["revision"]
-    )
+    if revision is None:
+        revision = (
+            0 if action == "discover" else (await read(client, f"plugins/{identity}"))["revision"]
+        )
     fields: dict[str, Any] = {"permissions": permissions or []} if action == "approve" else {}
     return await mutate(client, f"plugins/{identity}/actions/{action}", revision, **fields)

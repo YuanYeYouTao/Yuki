@@ -18,7 +18,14 @@ from sqlalchemy.dialects.sqlite import insert
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.audio import transcript_context
-from yuki.domain.messages import ChatImage, ChatMessage, ChatTool, ToolCall
+from yuki.domain.messages import (
+    ChatImage,
+    ChatMessage,
+    ChatTool,
+    ToolCall,
+    frame_prompt_json,
+    prompt_json,
+)
 from yuki.execution_trace.phases import turn_detail
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import same_person_condition, same_person_id
@@ -1064,7 +1071,7 @@ class WorkControl:
                             }
                             for identity in requests
                         ]
-                    text = json.dumps(signal, ensure_ascii=False)
+                    text = prompt_json(signal, separators=None)
                     presented = [identity for identity in ids if identity in bodies]
                     signal_events.extend(presented)
                     signal_events.extend(identity for identity in hidden if identity in bodies)
@@ -1086,6 +1093,13 @@ class WorkControl:
                     )
                 )
             )
+            # Render only the extra input (or its fallback after compaction);
+            # comparison with its source above uses the original text.
+            if item["kind"] in ("subagent", "completion"):
+                # The child/receipt writer already serialized the whole card.
+                text = frame_prompt_json(text)
+            elif not signal_like and text:
+                text = prompt_json(text)
             if item["disposition"] == "open":
                 guidance = "" if explained_interjection else self.interjection_guidance
                 content = f"[工作中收到本人新消息 event_id={item['event_id']}。{guidance}]\n" + (

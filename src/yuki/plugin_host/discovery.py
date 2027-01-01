@@ -45,43 +45,37 @@ class PluginDiscovery:
                     )
                 ),
             )
-        found: list[DiscoveredPlugin] = []
-        seen: set[str] = set()
-        for child in sorted(self._directory.iterdir(), key=lambda item: item.name):
-            if not child.is_dir() or child.name.startswith("."):
-                continue
-            if not (child / "plugin.toml").is_file():
-                continue
-            try:
-                manifest = load_manifest(
-                    child,
-                    yuki_version=self._yuki_version,
-                    host_plugin_api=self._plugin_api,
-                    expected_directory_name=child.name,
-                )
-                if manifest.id in seen:
-                    raise ManifestValidationError("duplicate plugin id")
-                seen.add(manifest.id)
-            except ManifestValidationError as exc:
-                found.append(
-                    DiscoveredPlugin(
-                        PluginDiscoveryRecord(
-                            directory=child,
-                            status=PluginStatus.INVALID,
-                            error_category="manifest_invalid",
-                            detail=str(exc)[:500],
-                        )
-                    )
-                )
-                continue
-            found.append(
-                DiscoveredPlugin(
-                    PluginDiscoveryRecord(
-                        directory=child,
-                        plugin_id=manifest.id,
-                        status=PluginStatus.DISCOVERED,
-                    ),
-                    manifest,
+        return tuple(
+            self.inspect(child)
+            for child in sorted(self._directory.iterdir(), key=lambda item: item.name)
+            if child.is_dir()
+            and not child.name.startswith(".")
+            and (child / "plugin.toml").is_file()
+        )
+
+    def inspect(self, child: Path) -> DiscoveredPlugin:
+        # The validated directory name uniquely identifies this child.
+        try:
+            manifest = load_manifest(
+                child,
+                yuki_version=self._yuki_version,
+                host_plugin_api=self._plugin_api,
+                expected_directory_name=child.name,
+            )
+        except ManifestValidationError as exc:
+            return DiscoveredPlugin(
+                PluginDiscoveryRecord(
+                    directory=child,
+                    status=PluginStatus.INVALID,
+                    error_category="manifest_invalid",
+                    detail=str(exc)[:500],
                 )
             )
-        return tuple(found)
+        return DiscoveredPlugin(
+            PluginDiscoveryRecord(
+                directory=child,
+                plugin_id=manifest.id,
+                status=PluginStatus.DISCOVERED,
+            ),
+            manifest,
+        )

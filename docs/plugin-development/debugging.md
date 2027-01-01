@@ -16,7 +16,8 @@ uv run yuki plugin test plugins/com.example.plugin
 |---|---|
 | `invalid` | 检查 TOML、ID/目录、版本、entrypoint、权限和网络域名 |
 | `incompatible` | 检查 `plugin_api` 与 `yuki_requires` |
-| `pending_approval` | Manifest 新增或变化，重新审阅后批准 |
+| `pending_approval` | 首次安装、旧批准缺少代码版本或清单和源码有变化，重新审阅后批准并启用 |
+| `manifest_hash_changed` | 当前磁盘版本与发现时不同，请核对改动并重新发现。运行状态与磁盘版本分开显示 |
 | `failed` | 查看脱敏错误类别；单插件失败不会影响主聊天 |
 | `RegistrationError` | 名称/别名重复、Prompt 阶段或 Schema 不合法 |
 | `PluginPermissionError` | Manifest 未声明、未批准或当前轮被安全策略撤销 |

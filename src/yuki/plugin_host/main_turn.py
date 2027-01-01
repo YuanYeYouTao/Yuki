@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy import func, select
 
 from yuki.domain.conversations import ConversationScope
-from yuki.domain.messages import InboundMessage, SenderIdentity
+from yuki.domain.messages import InboundMessage, SenderIdentity, prompt_json
 from yuki.domain.tool_actor import ToolActor
 from yuki.identity.db_models import CanonicalPersonModel, PresenceModel
 from yuki.identity.person_identity import current_person_id
@@ -431,12 +431,12 @@ async def _execute_plugin_main_turn(  # noqa: C901, PLR0912
             payload = {"plugin": {"id": host.plugin_id, "source_key": actor.source_key}}
             if context_data:
                 payload["plugin"]["requested_context"] = context_data
-            content = json.dumps(
+            content = prompt_json(
                 {
                     "origin": "plugin_request",
                     "instruction": instruction,
                 },
-                ensure_ascii=False,
+                separators=None,
             )
 
             try:

@@ -4,8 +4,8 @@ Plugin API 10.0 把“可声明的扩展”和“可使用的运行时服务”�
 
 ```text
 plugin.toml
-  → Discovery（只读 TOML，不导入代码）
-  → Compatibility + Manifest hash
+  → Discovery（读取清单和 Python 源文件，不导入代码）
+  → Compatibility + Manifest and Python source hashes
   → Administrator approval
   → Loader（本地可信 Python）
   → register(PluginRegistrar)

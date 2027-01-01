@@ -45,9 +45,9 @@ def test_rebound_native_account_does_not_relabel_or_group_old_person() -> None:
     new = _event(2, author_person_id=PERSON_B)
     renderer = ChatEventPromptRenderer(self_name="Yuki")
 
-    assert renderer.render_reference_event(old).startswith(f"[同名成员|person:{PERSON_A}]\n")
+    assert renderer.render_reference_event(old).startswith(f'["同名成员"|person:{PERSON_A}]\n')
     assert f"|person:{PERSON_A}|事件:#1" in renderer.render_event(old)
-    assert renderer.render_reference_event(new).startswith(f"[同名成员|person:{PERSON_B}]\n")
+    assert renderer.render_reference_event(new).startswith(f'["同名成员"|person:{PERSON_B}]\n')
     assert [ids for _, ids, _ in renderer.main_agent_history((old, new))] == [(1,), (2,)]
 
 
@@ -81,8 +81,8 @@ def test_human_and_yuki_with_same_native_number_keep_their_original_authors() ->
     )
     renderer = ChatEventPromptRenderer(self_name="Yuki")
 
-    assert renderer.render_reference_event(human).startswith(f"[成员|person:{PERSON_A}]\n")
-    assert renderer.render_reference_event(yuki).startswith(f"[Yuki|presence:{PRESENCE_A}]\n")
+    assert renderer.render_reference_event(human).startswith(f'["成员"|person:{PERSON_A}]\n')
+    assert renderer.render_reference_event(yuki).startswith(f'["Yuki"|presence:{PRESENCE_A}]\n')
 
 
 def test_different_yuki_presences_are_not_collapsed_by_the_same_native_number() -> None:
@@ -96,7 +96,7 @@ def test_different_yuki_presences_are_not_collapsed_by_the_same_native_number() 
     second = replace(first, id=2, author_presence_id=PRESENCE_B)
     renderer = ChatEventPromptRenderer(self_name="Yuki")
 
-    assert renderer.render_reference_event(first).startswith(f"[Yuki|presence:{PRESENCE_A}]\n")
+    assert renderer.render_reference_event(first).startswith(f'["Yuki"|presence:{PRESENCE_A}]\n')
     assert [ids for _, ids, _ in renderer.main_agent_history((first, second))] == [(1,), (2,)]
 
 
@@ -127,7 +127,7 @@ def test_recorded_mentioned_people_win_without_guessing_a_native_owner() -> None
     renderer = ChatEventPromptRenderer(self_name="Yuki")
 
     for rendered in (renderer.render_reference_event(mention), renderer.render_event(mention)):
-        assert f"提及:原发言人/@{{account:{PERSON_A}}}" in rendered
+        assert f'提及:"原发言人"/@{{account:{PERSON_A}}}' in rendered
         assert f"person:{PERSON_B}" not in rendered
         assert "新绑定人" not in rendered
         assert "9912345" not in rendered
@@ -146,7 +146,7 @@ def test_canonical_mention_segments_remain_visible_without_rebinding(
     )
     rendered = ChatEventPromptRenderer(self_name="Yuki").render_reference_event(event)
 
-    assert f"提及:原账号名/@{{account:{PERSON_B}}}" in rendered
+    assert f'提及:"原账号名"/@{{account:{PERSON_B}}}' in rendered
     assert f"提及:person:{PERSON_A}" not in rendered
 
 
@@ -160,7 +160,7 @@ def test_plain_at_text_is_not_rebound_by_history_metadata():
     )
     rendered = ChatEventPromptRenderer(self_name="Yuki").render_reference_event(mention)
     assert "|提及:" not in rendered and "新绑定人" not in rendered
-    assert rendered.endswith(">[提及9912345] 看这里")
+    assert rendered.endswith('>"[提及9912345] 看这里"')
 
 
 def test_old_frozen_paid_fragment_is_not_rewritten_after_rebinding() -> None:
@@ -186,4 +186,4 @@ def test_old_frozen_paid_fragment_is_not_rewritten_after_rebinding() -> None:
 
     messages = extended.messages()
     assert messages[0].content == paid_text
-    assert (messages[1].content or "").startswith(f"[20:00:02｜同名成员|person:{PERSON_B}]")
+    assert (messages[1].content or "").startswith(f'[20:00:02｜"同名成员"|person:{PERSON_B}]')

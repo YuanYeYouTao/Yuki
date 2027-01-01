@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from base64 import b64encode
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -27,6 +29,31 @@ def sanitize_input(text: str) -> str:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     normalized = _CONTROL_CHARACTERS.sub("", normalized)
     return "\n".join(line.rstrip() for line in normalized.splitlines()).strip()
+
+
+def prompt_json(
+    value: object,
+    *,
+    sort_keys: bool = False,
+    separators: tuple[str, str] | None = (",", ":"),
+    default: Callable[[Any], Any] | None = None,
+) -> str:
+    """Encode a new prompt field once, never re-encode an existing request."""
+    return frame_prompt_json(
+        json.dumps(
+            value, ensure_ascii=False, separators=separators, sort_keys=sort_keys, default=default
+        )
+    )
+
+
+def frame_prompt_json(encoded: str) -> str:
+    """Escape the tag opener and line separators left by ensure_ascii=False."""
+    return (
+        encoded.replace("<", r"\u003c")
+        .replace("\x85", r"\u0085")
+        .replace("\u2028", r"\u2028")
+        .replace("\u2029", r"\u2029")
+    )
 
 
 def sanitize_display_name(value: str) -> str:

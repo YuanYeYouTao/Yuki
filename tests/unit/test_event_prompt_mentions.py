@@ -1,5 +1,6 @@
 """The prompt reads the common immutable mention snapshot without target rebinding."""
 
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -54,9 +55,9 @@ def test_canonical_mentions_keep_original_names_and_positions_in_every_prompt_vi
         renderer.reference_message(event).content,
         renderer.main_agent_history((event,))[0][2].content,
     ):
-        assert text is not None and text.endswith(event.content)
+        assert text is not None and text.endswith(json.dumps(event.content, ensure_ascii=False))
         assert (
-            "提及:油桃/@{account:account-a},远野/@{account:account-b},油桃/@{account:account-a}"
+            '提及:"油桃"/@{account:account-a},"远野"/@{account:account-b},"油桃"/@{account:account-a}'
             in text
         )
         assert "[提及成员]" not in text and "提及Yuki" not in text
@@ -83,7 +84,7 @@ def test_account_author_is_displayed_without_a_fabricated_person():
     )
     text = ChatEventPromptRenderer(self_name="Yuki").render_reference_event(event)
     assert f"account:{account_id}" in text and "person:" not in text
-    assert text.endswith(">hello")
+    assert text.endswith('>"hello"')
 
 
 @pytest.mark.parametrize(
@@ -105,6 +106,7 @@ def test_outbound_text_is_not_hidden_by_media_like_wording(content: str) -> None
     )
     renderer = ChatEventPromptRenderer(self_name="Yuki")
 
-    assert renderer.render_event(event).endswith(content)
-    assert renderer.render_reference_event(event).endswith(content)
-    assert renderer.main_agent_history((event,))[0][2].content.endswith(content)
+    encoded = json.dumps(content, ensure_ascii=False)
+    assert renderer.render_event(event).endswith(encoded)
+    assert renderer.render_reference_event(event).endswith(encoded)
+    assert renderer.main_agent_history((event,))[0][2].content.endswith(encoded)

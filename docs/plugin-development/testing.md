@@ -49,7 +49,7 @@ await ctx.storage.set("state", "count", 1)
 
 ## 推荐测试矩阵
 
-- Manifest 合法、API/Yuki 不兼容、权限变化重新批准。
+- Manifest 合法、API/Yuki 不兼容、清单和源码变化重新批准。
 - 注册项名称冲突和 Schema 严格性。
 - 普通用户与超级管理员路径分别验证。
 - 群/用户/插件作用域不能越界。

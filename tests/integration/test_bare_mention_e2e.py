@@ -15,9 +15,9 @@ Each case starts from a real OneBot event; the requests are kept in
 """
 
 import json
-import re
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
@@ -30,10 +30,23 @@ from yuki.llm.fake import FakeLLMProvider
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "bare-mention" / "requests.json"
 BOT, ASKER, CALLER, OTHER = 9999, 1001, 1002, 1003
 NAMES = {ASKER: "甲", CALLER: "乙", OTHER: "丙"}
-LINE = re.compile(
-    r"\[\d\d:\d\d:\d\d｜(?P<name>[^|\]]+)\|person:(?P<person>[0-9a-f-]{36})\]\n"
-    r"#(?P<id>\d+)\|提及:(?P<target>[^>]+)>(?P<words>[^\n]*)"
-)
+
+
+def last_mention(request):
+    head, text = next(
+        (head, line)
+        for line, head in pairwise(reversed(request.splitlines()))
+        if line.startswith("#") and "|提及:" in line
+    )
+    name, principal = head.split("｜", 1)[1].removesuffix("]").rsplit("|person:", 1)
+    target, words = text.split("|提及:", 1)[1].split(">", 1)
+    return {
+        "name": json.loads(name),
+        "person": principal,
+        "target": target,
+        "words": json.loads(words),
+        "rendered": f"{head}\n{text}",
+    }
 
 
 def said(user: int, number: int, *parts: MessageSegment, quote: str | None = None):
@@ -86,26 +99,26 @@ async def test_a_bare_mention_is_shown_like_any_other_line(database):
     ARTIFACT.write_text(json.dumps(requests, ensure_ascii=False, indent=1))
     asked, called, other, quoted = requests
 
-    ordinary = LINE.search(asked)
+    ordinary = last_mention(asked)
     assert ordinary and ordinary["name"] == "甲"
     name = ordinary["words"].split()[0]
     assert name.startswith("@") and ordinary["words"] == f"{name} 帮我看看这个安装脚本"
 
     # F1, F2, F3: the same shape, its own sender, and nothing after the name.
-    bare = list(LINE.finditer(called))[-1]
+    bare = last_mention(called)
     assert (bare["name"], bare["words"], bare["target"]) == ("乙", name, ordinary["target"])
     assert bare["person"] != ordinary["person"]
-    assert called.rstrip().endswith(bare[0])
+    assert called.rstrip().endswith(bare["rendered"])
 
     # F4: the next request keeps the line byte for byte. F5: the second caller is separate.
-    assert bare[0] in other
-    second = list(LINE.finditer(other))[-1]
+    assert bare["rendered"] in other
+    second = last_mention(other)
     assert (second["name"], second["words"]) == ("丙", name)
-    assert other.rstrip().endswith(second[0])
+    assert other.rstrip().endswith(second["rendered"])
 
     # F6
     assert "装之前要注意什么" in quoted
-    assert list(LINE.finditer(quoted.replace("|回复:账本外消息|", "|")))[-1]["words"] == name
+    assert last_mention(quoted)["words"] == name
 
 
 async def test_an_event_that_carries_nothing_never_reaches_the_model(database):

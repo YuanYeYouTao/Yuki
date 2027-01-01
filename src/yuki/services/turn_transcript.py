@@ -6,7 +6,6 @@ serialized; the entries after it are an ordered delta, never regrouped by role.
 
 from __future__ import annotations
 
-import json
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -25,6 +24,7 @@ from yuki.domain.messages import (
     ProviderContinuation,
     ToolCall,
     ToolFunction,
+    prompt_json,
 )
 from yuki.llm.base import LLMInvalidRequestError
 from yuki.llm.request_media import (
@@ -127,7 +127,7 @@ def tool_result_evidence(
     """Original results on a fresh chain, without transplanted native protocol."""
     return ChatMessage(
         "user",
-        json.dumps(
+        prompt_json(
             {
                 "kind": "work_unobserved_tool_round",
                 "content": assistant.content if assistant else None,
@@ -154,7 +154,7 @@ def tool_result_evidence(
                     "Continue from these results; do not replay the original calls."
                 ),
             },
-            ensure_ascii=False,
+            separators=None,
         ),
     )
 
@@ -342,7 +342,10 @@ class TurnTranscript:
             # The complete receipt owns its call ID. The display separator
             # is also a legal character in an ID, so never parse it back.
             observation = tool_media_observation(call_id, images)
-            if observed and observation in observed:
+            if observed and (
+                observation in observed
+                or tool_media_observation(call_id, images, prior_format=True) in observed
+            ):
                 continue
             self.append(observation)
 

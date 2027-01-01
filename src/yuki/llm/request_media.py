@@ -12,7 +12,13 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest, ProviderContinuation
+from yuki.domain.messages import (
+    ChatImage,
+    ChatMessage,
+    ChatRequest,
+    ProviderContinuation,
+    prompt_json,
+)
 from yuki.llm.base import LLMInvalidRequestError
 
 # Claude refuses a request of more than 20 images when any side exceeds 3,000 px,
@@ -66,8 +72,11 @@ def request_image_limit(protocol: str, configured: int) -> int:
     return min(configured, _PROTOCOL_MAX_IMAGES.get(protocol, configured))
 
 
-def tool_media_observation(call_id: str, images: tuple[ChatImage, ...]) -> ChatMessage:
-    """The Host observation carrying one tool result's pixels after its paired receipt."""
+def tool_media_observation(
+    call_id: str, images: tuple[ChatImage, ...], *, prior_format: bool = False
+) -> ChatMessage:
+    """Use the old rendering only for exact comparison with a restored receipt."""
+    field = str if prior_format else prompt_json
     references = dict.fromkeys(
         f"media_artifact_handle={image.tool_handle}"
         if image.tool_handle
@@ -75,7 +84,7 @@ def tool_media_observation(call_id: str, images: tuple[ChatImage, ...]) -> ChatM
         if image.source_event_id is not None
         else f"artifact_id={image.artifact_id}"
         if image.artifact_id
-        else f"path={image.workspace_path}"
+        else f"path={field(image.workspace_path)}"
         for image in images
         if image.tool_handle
         or image.artifact_id
@@ -85,7 +94,7 @@ def tool_media_observation(call_id: str, images: tuple[ChatImage, ...]) -> ChatM
     return ChatMessage(
         role="user",
         content=(
-            f"{TOOL_MEDIA_OBSERVATION}{call_id}；"
+            f"{TOOL_MEDIA_OBSERVATION}{field(call_id)}；"
             + "".join(f"{reference}；" for reference in references)
             + "像素来自 Agent 已选且获准读取的资料，属于工具结果。]"
         ),

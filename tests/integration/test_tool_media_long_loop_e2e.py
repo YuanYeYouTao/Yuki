@@ -552,7 +552,7 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
         carried_shots = [shots.index(url) + 1 for url in images if url in shots]
         replaced = set()
         for observation in _observation_texts(texts):
-            call_id = re.search(r"call_id=([\w-]+)；", observation).group(1)
+            call_id = json.JSONDecoder().raw_decode(observation.split("call_id=", 1)[1])[0]
             if MEDIA_NOT_CARRIED in _observation_wire(body, call_id):
                 replaced.add(call_id)
                 # M5: the replacement names the handle that read_result reads back.
@@ -605,7 +605,7 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
             text
             for body in bodies
             for text in wire_texts(body)
-            if "call_id=shot-1；" in text or text == MEDIA_NOT_CARRIED
+            if 'call_id="shot-1"；' in text or text == MEDIA_NOT_CARRIED
         }
     )
     _write(
@@ -628,7 +628,7 @@ def _observation_texts(texts: list[str]) -> list[str]:
 
 def _observation_wire(body: dict, call_id: str) -> str:
     """The serialized wire message holding this call's observation."""
-    marker = f"call_id={call_id}；"
+    marker = json.dumps(f"call_id={json.dumps(call_id)}；", ensure_ascii=False)[1:-1]
     for container in ("messages", "contents", "input"):
         for message in body.get(container, ()):
             if marker in json.dumps(message, ensure_ascii=False) and (
@@ -837,8 +837,8 @@ async def test_workspace_observation_and_oversized_result(database, tmp_path, di
     assert len(bodies) == shots + 3
     last = bodies[-1]
     texts = wire_texts(last)
-    view = next(text for text in _observation_texts(texts) if "call_id=view-1；" in text)
-    assert "path=shots/a.png；" in view
+    view = next(text for text in _observation_texts(texts) if 'call_id="view-1"；' in text)
+    assert 'path="shots/a.png"；' in view
     assert MEDIA_NOT_CARRIED in _observation_wire(last, "view-1")
     # The changed old file is never rechecked once it is no longer carried.
     assert backend.validated_paths[-1] == []
@@ -850,7 +850,7 @@ async def test_workspace_observation_and_oversized_result(database, tmp_path, di
     )
     assert burst["action"] == "burst-click" and burst["media_read"] is False
     assert burst["media_error"] == "media_request_budget_exceeded"
-    assert not any("call_id=burst-1；" in text for text in texts)
+    assert not any('call_id="burst-1"；' in text for text in texts)
     _write(
         f"workspace_and_oversized_{dialect}.json",
         {

@@ -14,7 +14,8 @@ Failure matrix before implementation:
   whose source was never persisted cannot borrow a newer source.
 - A new chain containing only historical media must not suppress a new call.
 - Call IDs containing the Host display separator must survive a partly
-  paired round. Restoration must also work with a text-only result first.
+  paired round. Restoration must also work with a text-only result first,
+  including a checkpoint containing an observation from before #804.
 - An initial Host image evicted or withheld in a later request must stay
   text across a cold stop, including the Host blocks inserted on rebase.
   Keep the original prefix and fixed images intact.
@@ -116,7 +117,7 @@ async def test_new_read_after_eviction(database, tmp_path, dialect, letters, reu
     assert m.extends(bodies[-2], bodies[-1])
     assert paths[-3:] == backend.validated_paths[-1]
     assert len(notes) == len(paths)
-    assert all(f"path={p}；" in note for p, note in zip(paths, notes, strict=True))
+    assert all(f"path={json.dumps(p)}；" in note for p, note in zip(paths, notes, strict=True))
     assert sum(text.count(MEDIA_NOT_CARRIED) for text in m.wire_texts(bodies[-1])) == 3
     if dialect == "gemini":
         assert [s for s in m.wire_texts(bodies[-1]) if s.startswith("sig-")] == [
@@ -190,7 +191,8 @@ async def test_distinct_calls_on_a_shared_source_and_recovered_batch(database, t
     assert result.text == "done" and len(notes) == 3
     assert backend.validated_paths[-1] == ["a.png"] * 3
     assert all(
-        f"call_id={k}；" in note for k, note in zip(["one", "one", "two"], notes, strict=True)
+        f"call_id={json.dumps(k)}；" in note
+        for k, note in zip(["one", "one", "two"], notes, strict=True)
     )
 
 
@@ -279,7 +281,8 @@ async def test_private_checkpoint_cold_restore(database, tmp_path, phase):
 
 
 @pytest.mark.parametrize("first,second", [("one", "two"), ("read；one", "read")])
-def test_recover_only_the_current_response_observations(first, second):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_recover_only_the_current_response_observations(first, second, legacy):
     receipt = MediaResultText('{"ok":true}', (image("a.png"),))
     previous = tool_media_observation(first, receipt.images)
     transcript = TurnTranscript((previous,))
@@ -296,15 +299,26 @@ def test_recover_only_the_current_response_observations(first, second):
     batch = (("text", "{}"), (first, receipt), (second, receipt))
     for key, result in batch:
         transcript.append_result(key, result)
-    transcript.append_tool_media(batch[:-1])
+    if legacy:
+        original = replace(
+            previous,
+            content=(
+                f"[Host 工具媒体观察：call_id={first}；path=a.png；"
+                "像素来自 Agent 已选且获准读取的资料，属于工具结果。]"
+            ),
+        )
+        transcript.append(original)
+    else:
+        original = previous
+        transcript.append_tool_media(batch[:-1])
     restored = decode_transcript(json.loads(json.dumps(encode_transcript(transcript))))
     restored.append_tool_media(batch)
     restored.append_tool_media(batch)
     notes = [m.content for m in restored.request().messages if m.images]
-    m._write(f"occurrence-partial-{second}.json", {"observations": notes})
+    m._write(f"occurrence-partial-{legacy}-{second}.json", {"observations": notes})
     assert notes == [
         previous.content,
-        previous.content,
+        original.content,
         tool_media_observation(second, receipt.images).content,
     ]
 

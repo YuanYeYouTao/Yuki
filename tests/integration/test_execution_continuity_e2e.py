@@ -43,7 +43,6 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
-import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +52,7 @@ import pytest
 from sqlalchemy import select
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.support.automation_runtime_helpers import FakeClock
+from tests.support.prompt_events import plain_events
 from tests.support.social_identity_cases import social_env
 from tests.support.work_runner_helpers import case, tool
 
@@ -149,8 +149,8 @@ def _plain(request) -> str:
 
 def _shown_event(request, text):
     """Use the same internal message marker the model sees."""
-    (identity,) = re.findall(r"(?m)^#(\d+)>" + re.escape(text), _plain(request))
-    return int(identity)
+    (identity,) = [i for i, body in plain_events(_plain(request)) if body == text]
+    return identity
 
 
 async def _private_scene(database, tmp_path, provider, *, work_enabled=True, **overrides):

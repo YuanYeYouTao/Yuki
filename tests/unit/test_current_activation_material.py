@@ -76,7 +76,9 @@ async def test_current_values_repeat_then_clear_without_entering_history(databas
             MemorySender(),
         )
         current = "\n".join(item.content or "" for item in provider.requests[-1].messages)
-        assert (provider.requests[-1].messages[-1].content or "").endswith(f"继续{number}")
+        assert (provider.requests[-1].messages[-1].content or "").endswith(
+            json.dumps(f"继续{number}", ensure_ascii=False)
+        )
         assert current.index("</runtime_context>") < current.index(f"继续{number}")
         if value:
             assert current.count(value) == 1
@@ -482,7 +484,8 @@ async def test_actorless_main_dispatch_keeps_trigger_temporary_and_original_chat
         adopted = [
             item for item in json.loads(stored.payload_json) if event.id in item["event_ids"]
         ]
-        assert len(adopted) == 1 and body in adopted[0]["message"]["content"]
+        assert len(adopted) == 1
+        assert json.dumps(body, ensure_ascii=False) in adopted[0]["message"]["content"]
     original_control = dispatched_controls[-1]
     assert original_control is not None and original_control.current is not None
     assert original_control.current["state"] == "completed"

@@ -19,6 +19,7 @@ from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import (
     ChatMessage,
     ChatTool,
+    prompt_json,
 )
 from yuki.external_agents.db_models import AgentOperationModel
 from yuki.identity.authority import person_is_superuser
@@ -356,7 +357,7 @@ class SubagentExecution:
                         parent_work_id=row["parent_work_id"],
                     )
                     brief_message = ChatMessage(
-                        role="user", content=json.dumps(brief, ensure_ascii=False)
+                        role="user", content=prompt_json(brief, separators=None)
                     )
                     await runner.run(
                         (

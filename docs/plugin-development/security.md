@@ -36,5 +36,5 @@ Plugin API 10.0 是 API 访问治理，不是 Python/OS 沙盒。插件与 Yuki 
 - 最小权限批准；高风险权限单独说明。
 - 以非 root Bot 用户运行容器，插件目录只读挂载。
 - 不把 Docker Socket、宿主密钥目录或宽泛目录挂进 Bot。
-- Manifest 改变后重新审阅，不盲目批准。
+- 清单或 Python 源码改变后重新审阅。外部依赖应由部署者另行审阅并固定版本。
 

@@ -16,6 +16,7 @@ from yuki.domain.audio import transcript_context
 from yuki.domain.messages import (
     ChatMessage,
     interaction_snapshot,
+    prompt_json,
     sanitize_display_name,
     sanitize_input,
 )
@@ -193,11 +194,11 @@ class ChatEventPromptRenderer:
         if row.event_kind == "external_event":
             return (
                 "[外部会话事件；不是任何聊天成员的发言]\n"
-                f"source={row.external_source or 'external'}; "
-                f"type={row.external_event_type or 'event'}; "
-                f"occurred_at={local_iso(row.occurred_at, self._timezone)}\n{content}"
+                f"source={prompt_json(row.external_source or 'external')}; "
+                f"type={prompt_json(row.external_event_type or 'event')}; "
+                f"occurred_at={local_iso(row.occurred_at, self._timezone)}\n{prompt_json(content)}"
             )
-        return f"{self._event_envelope(row)} {content}"
+        return f"{self._event_envelope(row)} {prompt_json(content)}"
 
     def render_reference_event(self, row: EventRecord) -> str:
         """Render one main-Agent event with a stable local event reference."""
@@ -219,7 +220,7 @@ class ChatEventPromptRenderer:
         envelope = proactive_message_label(row) or (
             f"[{self._display_name(row)}|{self._principal_ref(row)}]"
         )
-        return f"{envelope}\n{'|'.join(fields)}>{content}"
+        return f"{envelope}\n{'|'.join(fields)}>{prompt_json(content)}"
 
     @staticmethod
     def event_content(row: EventRecord) -> str:
@@ -312,6 +313,7 @@ class ChatEventPromptRenderer:
                         or ("全体成员" if data.get("kind") == "all" else "未识别成员")
                     )
                 )
+            name = prompt_json(name)
             account = data.get("account_id")
             labels.append(f"{name}/@{{account:{account}}}" if account else name)
         return f"提及:{','.join(labels)}" if labels else ""
@@ -334,7 +336,9 @@ class ChatEventPromptRenderer:
     def _display_name(self, row: EventRecord) -> str:
         # Yuki's lines read under the current character name; an event-time card or the
         # transport fallback would hide from her that these lines are her own.
-        return self._self_name if row.author_kind == "yuki" else row.sender_display_name
+        return prompt_json(
+            self._self_name if row.author_kind == "yuki" else row.sender_display_name
+        )
 
     def _with_self_mentions(self, row: EventRecord) -> EventRecord:
         content = self_mention_content(row, row.content, self._self_name)

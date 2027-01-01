@@ -97,7 +97,7 @@ async def test_due_relative_request_has_original_occurrence_and_frozen_activatio
     )
     assert "已经到期" in context["instruction"] and "相对时间属于原安排" in context["instruction"]
     assert "goal" not in context
-    assert first.messages[-1].content.endswith(goal)
+    assert first.messages[-1].content.endswith(json.dumps(goal, ensure_ascii=False))
     assert runtime_blocks(second) == [context]
     assert tuple(second.messages[: len(first.messages)]) == first.messages
     assert result.status is RunStatus.SUCCEEDED and result.messages_sent == 1
@@ -258,7 +258,7 @@ async def test_resumed_work_has_one_current_goal_and_keeps_original_occurrence(d
         for message in request.messages
         if "<runtime_context>" in (message.content or "")
         or (message.content or "").lstrip().startswith('{"kind": "work_current_material"')
-        or (message.content or "").startswith("继续原 Work")
+        or (message.content or "").endswith('"继续原 Work。"')
     ]
     assert "\n".join(host_texts).count(current_goal) == 1
     assert all("下次安排的新要求" not in text for text in host_texts)

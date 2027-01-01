@@ -25,6 +25,7 @@ from yuki.domain.messages import (
     FunctionCallOutput,
     ToolCall,
     ToolFunction,
+    prompt_json,
 )
 from yuki.execution_trace.phases import model_detail
 from yuki.execution_trace.tool_disposition import record_tool_disposition
@@ -195,14 +196,14 @@ class WorkSession:
                         content=(
                             "[跨模型搜索观察：以下是上轮已成功搜索返回的公开 URL、标题和"
                             "有界摘要。]\n"
-                            + json.dumps(
+                            + prompt_json(
                                 {
                                     "sources": self.progress["portable_search"],
                                     "truncated": bool(
                                         self.progress.get("portable_search_truncated")
                                     ),
                                 },
-                                ensure_ascii=False,
+                                separators=None,
                             )
                         ),
                     )
@@ -216,7 +217,7 @@ class WorkSession:
                     content=(
                         "[持续工作恢复：使用当前获准上下文接续原工作。"
                         "以下为已记录执行证据；状态不明的执行先查原 run_id，"
-                        "不能盲目重跑或重复发送。]\n" + json.dumps(evidence, ensure_ascii=False)
+                        "不能盲目重跑或重复发送。]\n" + prompt_json(evidence, separators=None)
                     ),
                 )
             )
@@ -290,7 +291,7 @@ class WorkSession:
                     content=(
                         "[旧模型链未配对调用的原始执行状态；这是后端按原 effect ID 只读对账，"
                         "不能重新发送或执行旧调用。unknown 必须先核验原回执。]\n"
-                        + json.dumps(pending_audit, ensure_ascii=False)
+                        + prompt_json(pending_audit, separators=None)
                     ),
                 )
             )
@@ -623,7 +624,7 @@ class WorkSession:
 
     def _append_work_material(self, fields: dict[str, Any], pending: set[str]) -> None:
         assert self.transcript is not None
-        message = ChatMessage("user", json.dumps(fields, ensure_ascii=False))
+        message = ChatMessage("user", prompt_json(fields, separators=None))
         self.transcript.append(message)
         if self.wake_layout is not None:
             self.wake_layout.material = message

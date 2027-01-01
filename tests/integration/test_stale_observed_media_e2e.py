@@ -37,6 +37,7 @@ import pytest
 from PIL import Image
 from tests.integration.test_tool_media_long_loop_e2e import (
     DIALECTS,
+    _observation_wire,
     executor,
     final_text,
     loop_env,
@@ -301,7 +302,7 @@ async def test_changed_view_source_is_withheld_not_fatal(setup, dialect, case):
         # S2: exactly the re-viewed new pixels, never the old under either observation.
         old = wire_images(dialect, bodies[1])
         assert len(old) == 1 and len(images) == 1 and images != old
-        assert "call_id=view_file-3" in json.dumps(last, ensure_ascii=False)
+        assert _observation_wire(last, "view_file-3")
     else:
         assert images == []
     # S5: the earlier message is not sent again.

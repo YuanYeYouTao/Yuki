@@ -7,8 +7,6 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 from tests.integration.test_client_continuation import live
-from tests.support.event_seed import seed_scoped_event
-from tests.support.person_forget import delete_person
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
 from tests.unit.test_app_messages import drain
@@ -18,7 +16,6 @@ from tests.unit.test_client_sdk import DropAcknowledgement
 from tests.unit.test_client_works import owner, seeded
 
 from yuki.client_sdk import Outbox, PersonalClient
-from yuki.domain.conversations import ConversationScope
 from yuki.execution_trace.recorder import TraceRecorder, trace_span
 from yuki.identity.db_models import IdentityBindingModel
 from yuki.persistence.models import ChatEventModel
@@ -130,20 +127,17 @@ async def test_unreadable_old_request_does_not_block_home_other_requests_or_watc
     env = app_env
     device, _ = await owner(env, database)
     original = await seeded(env, database, group=True, state="waiting_user")
-    await seed_scoped_event(
-        env.harness.scoped_events,
-        scope=ConversationScope.group("8000", "2001"),
-        origin_key=str(uuid4()),
-        sender_user_id="1002",
-        direction="inbound",
-        content="another group member",
-    )
     async with live(env.app) as url:
         client = PersonalClient(url, device["token"], Outbox(tmp_path / "outbox.sqlite"))
         try:
             old = await client.prepare_input(original.row["id"], "original accepted input")
             assert (await client.submit(old))["state"] == "accepted"
-            assert await delete_person(env.harness.profiles, "1002")
+            # Remove the actual source of the old request. An unrelated member
+            # forgetting their data leaves this group's Work readable.
+            async with database.immediate_session() as writer:
+                await original.repository.purge_scope(
+                    writer, original.event.canonical_conversation_id
+                )
             assert await original.repository.get(original.row["id"]) is None
             current = await client.prepare_message("a new independent request")
             await client.submit(current)
