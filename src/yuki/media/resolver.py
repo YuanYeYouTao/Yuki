@@ -12,13 +12,15 @@ import ipaddress
 import os
 import socket
 import stat
+import threading
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import ExitStack, aclosing, nullcontext
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import BinaryIO, Literal
 from urllib.parse import SplitResult, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -48,19 +50,43 @@ class StagedMedia:
     head: bytes
     digest: str
     token: tuple[int, int, int, int, int]
+    path: Path
+    _published: Path | None = field(default=None, init=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
-    def link(self, original: Path, destination: Path) -> StagedMedia:
-        if file_token(original.lstat()) != self.token:
+    def open(self, mode: Literal["rb"]) -> BinaryIO:
+        # Pin the file before a concurrent rename. The descriptor stays valid
+        # across publication, so readers do not hold the lock while streaming.
+        with self._lock:
+            return (self._published or self.path).open(mode)
+
+    def _move(self, final: Path, created: float | None) -> None:
+        if file_token(self.path.lstat()) != self.token:
             raise MediaResolutionError("attachment_changed", "附件内容已变化")
-        try:
-            os.link(original, destination)
-        except OSError as exc:
-            if exc.errno not in {errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS}:
-                raise
-            # A cache on a separate volume must copy. Verify in the same pass.
-            with ExitStack() as stack:
-                return _OriginalWriter(stack, destination).copy((original, self.digest), None)
-        return self
+        if not self.head:
+            raise MediaResolutionError("attachment_invalid", "附件内容为空")
+        if created is not None:
+            # Previews inherit the original lifetime, even on a retry.
+            os.utime(self.path, (created, created))
+            self.token = file_token(self.path.lstat())
+        os.replace(self.path, final)
+        self._published = final
+
+    def publish(self, temporary: Path, final: Path, created: float | None = None) -> None:
+        """Transfer the one original to the Manager's single-link cache."""
+        with self._lock:
+            if self._published is None:
+                try:
+                    self._move(final, created)
+                    return
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+        # Across mounts or for another preview revision, leave the original in
+        # place. Verify while streaming into the destination directory.
+        with ExitStack() as stack:
+            staged = _OriginalWriter(stack, temporary).copy((self, self.digest), None)
+        staged._move(final, created)
 
 
 class _OriginalWriter:
@@ -85,7 +111,7 @@ class _OriginalWriter:
         self.head, self.size = media.content[:12], media.byte_size
         return self.finish(media.content_hash)
 
-    def copy(self, source: tuple[Path, str], maximum: int | None) -> StagedMedia:
+    def copy(self, source: tuple[Path | StagedMedia, str], maximum: int | None) -> StagedMedia:
         path, expected = source
         for chunk in _local_chunks(path, maximum):
             self.write(chunk)
@@ -103,7 +129,7 @@ class _OriginalWriter:
             or file_token(self.path.lstat()) != token
         ):
             raise MediaResolutionError("attachment_changed", "附件内容已变化")
-        return StagedMedia(self.head, digest or self.hash.hexdigest(), token)
+        return StagedMedia(self.head, digest or self.hash.hexdigest(), token, self.path)
 
 
 class PreparedAttachment:
@@ -135,10 +161,10 @@ class PreparedAttachment:
         self.source_segments = source_segments
         self._staging_root = staging_root
         self._directory: TemporaryDirectory[str] | None = None
-        self._task: asyncio.Task[tuple[Path, StagedMedia]] | None = None
+        self._task: asyncio.Task[StagedMedia] | None = None
         self._readers = 0
 
-    async def _download(self) -> tuple[Path, StagedMedia]:
+    async def _download(self) -> StagedMedia:
         directory: TemporaryDirectory[str] | None = None
 
         def temporary() -> Path:
@@ -161,7 +187,7 @@ class PreparedAttachment:
                 kind=self._kind,
             )
             self._directory = directory
-            return path, facts
+            return facts
         except BaseException:
             if directory is not None:
                 await media_io(directory.cleanup)
@@ -175,7 +201,7 @@ class PreparedAttachment:
             directory, self._directory = self._directory, None
             await media_io(directory.cleanup)
 
-    async def _original(self) -> tuple[Path, StagedMedia]:
+    async def stage(self) -> StagedMedia:
         if self._task is None:
             self._task = asyncio.create_task(self._download(), name="admitted-media-download")
         task = self._task
@@ -189,17 +215,13 @@ class PreparedAttachment:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def source(self) -> tuple[Path, str]:
+    async def source(self) -> tuple[Path | StagedMedia, str]:
         # App uploads already have an owned immutable version. Readers verify
         # that version while consuming it, without making a second original.
         if self._local_source is not None and self._max_download_bytes is None:
             return self._local_source
-        path, facts = await self._original()
-        return path, facts.digest
-
-    async def stage(self, destination: Path) -> StagedMedia:
-        path, facts = await self._original()
-        return await media_io(facts.link, path, destination)
+        facts = await self.stage()
+        return facts, facts.digest
 
     async def resolve(self, max_download_bytes: int) -> DownloadedMedia:
         source = await self.source()
@@ -680,7 +702,7 @@ def _downloaded(content: bytes, content_type: str | None) -> DownloadedMedia:
     )
 
 
-def _local_chunks(path: Path, maximum: int | None) -> Iterator[bytes]:
+def _local_chunks(path: Path | StagedMedia, maximum: int | None) -> Iterator[bytes]:
     with path.open("rb") as stream:
         size = 0
         while chunk := stream.read(65536):
@@ -691,7 +713,7 @@ def _local_chunks(path: Path, maximum: int | None) -> Iterator[bytes]:
 
 
 def read_local_media(
-    source: tuple[Path, str], maximum: int | None, destination: Path | None = None
+    source: tuple[Path | StagedMedia, str], maximum: int | None, destination: Path | None = None
 ) -> DownloadedMedia:
     """Only a server-authorized transient attachment can carry this local source."""
     path, expected = source

@@ -45,7 +45,6 @@ from yuki.media.resolver import (
     MediaResolutionError,
     MediaResolver,
     PreparedAttachment,
-    StagedMedia,
     file_token,
 )
 from yuki.persistence.database import Database
@@ -210,21 +209,6 @@ def _original_still_current(event: Any, live: Any, item: Any, data: dict[str, An
         return True
     current = live_media_data(event.segments_json, item.attachment_index)
     return current is not None and attachment_origin(current) == attachment_origin(data)
-
-
-def _publish_cache_file(
-    temporary: Path, final: Path, facts: StagedMedia, created: float | None = None
-) -> None:
-    if file_token(temporary.lstat()) != facts.token:
-        raise ConversationMediaError("attachment_changed")
-    if not facts.head:
-        raise ConversationMediaError("attachment_invalid")
-    if created is not None:
-        # Previews inherit the original lifetime, including after a metadata edit.
-        os.utime(temporary, (created, created))
-        # A linked reader sees this same mtime, even if publication fails.
-        facts.token = file_token(temporary.lstat())
-    os.replace(temporary, final)
 
 
 class ConversationMediaService:
@@ -694,7 +678,7 @@ class ConversationMediaService:
         self._staging_paths.add(temporary)
         try:
             if shared is not None:
-                facts = await shared.stage(temporary)
+                facts = await shared.stage()
             else:
                 facts = await self.resolver.download_attachment(
                     MediaReference(file=preview.get("file"), url=preview.get("url")),
@@ -719,7 +703,7 @@ class ConversationMediaService:
                     raise ConversationMediaError("attachment_expired")
                 assert current.cached_at is not None
                 created = stored_utc(current.cached_at).timestamp()
-                await media_io(_publish_cache_file, temporary, final, facts, created)
+                await media_io(facts.publish, temporary, final, created)
             return final
         except MediaResolutionError as exc:
             raise ConversationMediaError(exc.code) from exc
@@ -753,7 +737,7 @@ class ConversationMediaService:
         self._staging_paths.add(temporary)
         try:
             if prepared_media is not None:
-                facts = await prepared_media.stage(temporary)
+                facts = await prepared_media.stage()
             else:
                 # A forwarded snapshot need not belong to the enclosing event's native chat.
                 file_id, gateway = self._download_gateway(
@@ -802,7 +786,7 @@ class ConversationMediaService:
                         if live.expires_at and stored_utc(live.expires_at) <= datetime.now(UTC):
                             raise ConversationMediaError("attachment_expired")
 
-                await media_io(_publish_cache_file, temporary, final, facts)
+                await media_io(facts.publish, temporary, final)
                 now = datetime.now(UTC)
                 async with self.database.immediate_session() as session:
                     live = await session.get(ConversationMediaItemModel, (event_id, index))
