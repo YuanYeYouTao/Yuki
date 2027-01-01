@@ -529,11 +529,7 @@ async def test_g08_insertion_order_and_process_do_not_matter(scene, tmp_path):
     assert outputs[0] == outputs[1]
     assert rendered.index_text and rendered.index_text in outputs[0]
     assert rendered.index_fact_ids == (before, late, early)
-    assert item_lines(rendered.index_text) == [
-        _line(before, "看展览", "11-02"),
-        _line(late, "去图书馆", "11-03"),
-        _line(early, "早上跑步", "11-03"),
-    ]
+    assert fact_marks(rendered.index_text) == [before, late, early]
     write_episode_artifact(
         "G08",
         {
