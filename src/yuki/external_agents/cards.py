@@ -57,6 +57,26 @@ def encode_card(card: dict[str, Any]) -> str:
     )
 
 
+def _native_error(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Protocol discriminants only. Native messages and tag data stay on the timeline."""
+    fields: dict[str, Any] = {}
+    error = payload.get("error")
+    if isinstance(error, dict):
+        if type(error.get("code")) in (int, str):
+            fields["code"] = error["code"]
+        # Codex TurnError uses a string for unit variants and a single tagged
+        # object for variants with data. The tag itself identifies the failure.
+        info = error.get("codexErrorInfo")
+        if isinstance(info, dict) and len(info) == 1:
+            (info,) = info
+        if isinstance(info, str):
+            fields["codexErrorInfo"] = info
+    # Claude ResultMessage reports its termination type alongside private errors.
+    if isinstance(payload.get("subtype"), str):
+        fields["subtype"] = payload["subtype"]
+    return fields or None
+
+
 def external_agent_card(
     *,
     event: str,
@@ -101,6 +121,11 @@ def external_agent_card(
     summary = next(
         (payload[key] for key in _SUMMARY_KEYS if isinstance(payload.get(key), str)), None
     )
+    failure = _native_error(payload) if status == "failed" else None
+    if failure and len(encode_card(failure)) > budget:
+        # A truncated discriminator could name a different failure.
+        truncated.append("native_error")
+        failure = None
     return encode_card(
         {
             "kind": "external_agent_card",
@@ -115,6 +140,7 @@ def external_agent_card(
             else None,
             "device_id": device_id,
             "status": status,
+            "native_error": failure,
             "reason": payload.get("reason") if isinstance(payload.get("reason"), str) else None,
             # Only an owner may answer; an observed request is never answerable here.
             "permission_id": permission_id if relationship != "observe" else None,

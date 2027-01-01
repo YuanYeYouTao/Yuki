@@ -30,7 +30,7 @@ from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id, same_person_condition, same_person_ids
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import historical_evidence
-from yuki.runtime.subagent_schema import children, current_result, result_revision
+from yuki.runtime.subagent_schema import RESULT_EVENT, children, current_result, result_revision
 from yuki.runtime.work_query_schema import (
     NAMED_GOAL,
     source_scope_column,
@@ -142,20 +142,35 @@ class WorkQueries:
         )
         return await read_progress(reader, local, limit, cursor)
 
-    def _result_revisions(
-        self, lease: WorkLease, source: WorkSource, page: list[str]
-    ) -> Select[Any]:
+    async def _published_results(
+        self,
+        session: AsyncSession,
+        lease: WorkLease,
+        source: WorkSource,
+        items: list[dict[str, Any]],
+    ) -> None:
         """Current child results on this page, under the single-item read scopes.
 
         The revision is the one each result was really published at, not a watermark a
         restore moved without a new result.
         """
+        page = {item["work_id"]: item for item in items}
         local = self._scoped(
             select(work.c.id), lease, source, local=True, include_workers=True
         ).where(work.c.id.in_(page))
         native = self.native_access(source).where(work.c.id.in_(page))
-        return (
-            select(children.c.work_id, result_revision)
+        # Only a native result published from a receipt carries an encoded card.
+        # Read that exact revision, never the last event of a possibly newer turn.
+        result = children.c.result_json
+        failure = case(
+            (
+                (work.c.state == "failed")
+                & func.json_extract(result, f"$.{RESULT_EVENT}").is_not(None),
+                func.json_extract(func.json_extract(result, "$.text"), "$.native_error"),
+            )
+        )
+        query = (
+            select(children.c.work_id, result_revision, failure)
             .join(work, work.c.id == children.c.work_id)
             .where(
                 children.c.work_id.in_(page),
@@ -166,6 +181,11 @@ class WorkQueries:
                 ),
             )
         )
+        for child, revision, error in await session.execute(query):
+            item = page[child]
+            item["result_ref"] = {"revision": revision, "get_tasks": {"id": child}}
+            if error:
+                item["progress"]["native_error"] = json.loads(error)
 
     @staticmethod
     def own_scope(
@@ -709,21 +729,10 @@ class WorkQueries:
                     directory=True,
                 )
                 reports.update(await self.worker_progress(session, lease, source, ids, limit=1))
-                revisions = {
-                    identity: revision
-                    for identity, revision in await session.execute(
-                        self._result_revisions(lease, source, ids)
-                    )
-                }
                 for item in items:
-                    child = item["work_id"]
-                    item["progress"] = reports.get(child, {})
+                    item["progress"] = reports.get(item["work_id"], {})
                     item["progress"].pop("next_cursor", None)
-                    if child in revisions:
-                        item["result_ref"] = {
-                            "revision": revisions[child],
-                            "get_tasks": {"id": child},
-                        }
+                await self._published_results(session, lease, source, items)
         next_cursor = None
         if len(rows) > limit:
             last = items[-1]

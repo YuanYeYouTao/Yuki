@@ -860,16 +860,9 @@ class AgentRepository:
                     executor,
                     event_id=f"receipt:{row.id}",
                     kind="receipt",
-                    payload={
-                        key: value
-                        for key, value in result.items()
-                        if key in {"error", "reason", "text"} and isinstance(value, str)
-                    }
-                    | (
-                        {"error": str(result["error"].get("code"))}
-                        if isinstance(result.get("error"), dict)
-                        else {}
-                    ),
+                    payload={"reason": result["reason"]}
+                    if isinstance(result.get("reason"), str)
+                    else {},
                     state=result,
                     card=external_agent_card(
                         event="failed" if result.get("error") else "completed",
@@ -881,15 +874,7 @@ class AgentRepository:
                         status=str(
                             result.get("status") or ("failed" if result.get("error") else "")
                         ),
-                        payload={
-                            "error": str(
-                                result["error"].get("code")
-                                if isinstance(result.get("error"), dict)
-                                else result.get("error") or ""
-                            )
-                        }
-                        if result.get("error")
-                        else {},
+                        payload={"error": result.get("error")},
                         session_id=row.session_id,
                         read={"get_tasks": {"id": row.work_id}},
                     ),

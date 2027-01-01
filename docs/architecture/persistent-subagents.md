@@ -113,6 +113,8 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 
 查询 `get_tasks(parent=…)` 时，已发布且当前仍获准读取的直属子结果随列表返回 `result_ref`，其中给出该结果实际发布时的修订和按 ID 读取的参数；子项又开始新一轮且未出新结果时不列，这一轮被父项交还（release）后也不列。这个修订只标识结果，不是管理操作的版本。列表不搬运全文。Yuki 工作者读本地获准的工作树，外部会话的时间线与问题按原委派来源与权限核验。目录可见性本身不开放原生详情。
 
+委派失败时，[原生卡片](../../src/yuki/external_agents/cards.py)的 `native_error` 保留本次回执报告的错误标识，包括连接器的 `code`、Codex 的 `codexErrorInfo` 类型或 Claude 的 `subtype`。带参数的类型只取标签。没有结构化标识时省略，超出卡片展示预算时在 `truncated` 中标明。提示正文和诊断详情留在原生记录里，不从文案推算恢复时间。父项收到的结果和单项摘要复用同一张卡。按父项列举时，随当前获准结果提供同一份 `native_error`，不把时间线里最近一条错误当作当前结果。共享撤回后才到的结果仍按原操作结算，不转交错误标识。见[失败回执回放](../../tests/integration/test_delegation_failure_facts_e2e.py)。
+
 以上边界由 [暂停与恢复回环](../../tests/integration/test_work_pause_e2e.py)
 和[委派归属回环](../../tests/integration/test_delegation_ownership_e2e.py)覆盖。
 两组均可用 `YUKI_DELEGATION_ARTIFACT_DIR` 指定证据目录，使用本地 SQLite、实际控制入口和协议 5 测试设备。
