@@ -237,6 +237,7 @@ class DreamRun(_DreamModel):
     model_calls: int = Field(ge=0)
     completed_clusters: int = Field(ge=0)
     failed_clusters: int = Field(ge=0)
+    stale_clusters: int | None = Field(default=None, ge=0)
     error_category: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -310,11 +311,10 @@ class DreamHealth(_DreamModel):
     enabled: bool
     running: bool
     active_run_id: str | None = None
-    pending_clusters: int = Field(
-        ge=0,
-        description="Pending clusters on planned or running runs only.",
-    )
+    pending_clusters: int = Field(ge=0, description="Pending clusters on running runs.")
+    planned_clusters: int = Field(default=0, ge=0)
     failed_clusters: int = Field(ge=0)
+    last_failure_id: str | None = None
     last_completed_at: datetime | None = None
     last_error_category: str | None = None
     preview_ready: int = Field(default=0, ge=0)

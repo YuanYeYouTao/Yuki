@@ -25,7 +25,12 @@ from yuki.memory.dream.models import (
     DreamRunPage,
 )
 from yuki.memory.dream.repository import DreamRepository
-from yuki.memory.dream.service import DreamBudgetExhausted, DreamQualityError, DreamService
+from yuki.memory.dream.service import (
+    DreamBudgetExhausted,
+    DreamQualityError,
+    DreamService,
+    DreamSnapshotChanged,
+)
 from yuki.memory.resident_selection import ResidentSelection
 from yuki.model_runtime.structured import StructuredTaskError
 from yuki.persistence.commit_hints import after_commit
@@ -96,7 +101,10 @@ class DreamWorker:
             raise RuntimeError("Memory Dream 当前未启用")
         if not await self._repository.start_run(public_id, retry=retry, session=session):
             if retry:
-                raise RuntimeError("没有可重试的失败、过期或因预算延后的组，或已有独占任务运行")
+                raise RuntimeError(
+                    "没有可补跑的失败或预算延后组，或已有独占任务运行。"
+                    "快照已变化的组由后续增量整理按当前有效来源重新规划。"
+                )
             raise RuntimeError(
                 "没有可启动的计划或可继续的任务，或已有独占任务运行。"
                 "补跑失败或因预算延后的组请用 memory dream retry。"
@@ -160,7 +168,11 @@ class DreamWorker:
                 "resident_pending_owners": pending.count,
                 "resident_oldest_pending_at": pending.oldest_pending_at,
                 **(
-                    {"running": False, "last_error_category": type(task_error).__name__}
+                    {
+                        "running": False,
+                        "last_error_category": type(task_error).__name__,
+                        "last_failure_id": None,
+                    }
                     if task_error is not None
                     else {}
                 ),
@@ -198,14 +210,12 @@ class DreamWorker:
         await self._service.plan_incremental(scheduled_slot=slot)
 
     async def _drain_active(self) -> None:
-        run = await self._repository.active_run()
-        if run is None:
-            return
+        public_id = None
         while not self._stop.is_set() and self._settings.memory_dream_enabled:
-            refreshed = await self._repository.get_run(run.public_id)
-            if refreshed is None or refreshed.status.value != "running":
+            run = await self._repository.active_run()
+            if run is None or (public_id is not None and run.public_id != public_id):
                 return
-            run = refreshed
+            public_id = run.public_id
             cluster = await self._repository.claim_next_cluster(run.public_id)
             if cluster is None:
                 if await self._service.plan_leftover_episodes(
@@ -222,6 +232,9 @@ class DreamWorker:
                     run,
                     cluster,
                 )
+            except DreamSnapshotChanged:
+                await self._repository.stale_previews(cluster.id)
+                operations, valid = 0, False
             except Exception as exc:  # noqa: BLE001 - a group left open blocks every later night
                 await self._finish_cluster_failure(
                     cluster.id,

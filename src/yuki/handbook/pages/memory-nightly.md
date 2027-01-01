@@ -34,7 +34,8 @@ keywords: 做梦, dream, 夜间整理, 自省, 反思, 日记, 经历, 人物画
 超级管理员可以直接说“把 Dream 每轮模型请求上限调到 80，再补跑昨晚因预算延后的组”。Yuki 可以用自己的 `yuki` 工具改全局设置、查任务和补跑，不用重启。
 
 - 先用 `/ai admin config get memory.dream_max_model_calls_per_run` 看当前上限。用 `/ai admin config set memory.dream_max_model_calls_per_run 80` 调整，下一次模型请求就按新上限检查。已用次数照算，在途请求会完成。用 `/ai admin config unset memory.dream_max_model_calls_per_run` 清除覆盖。
-- 改上限不会自动重跑已收尾的任务。用 `/ai admin memory dream status <编号>` 查已用次数和因预算延后的组数。要补跑时用 `/ai admin memory dream retry <编号>`，只重排原任务中失败、过期或因预算延后的组，已经成功的组不重做。
+- 改上限不会自动重跑已收尾的任务。用 `/ai admin memory dream status <编号>` 查已用次数和因预算延后的组数。要补跑时用 `/ai admin memory dream retry <编号>`，只重排原任务中失败或因预算延后的组，已经成功的组不重做。
+- 看到 `stale` 表示原记忆已经变化。那组不会重试，后续增量整理会查看当前仍有效、需要处理的记忆。无需另开全量计划。
 - 想让夜间整理安排更多组，改 `memory.dream_max_clusters_per_run`。这只影响接下来的规划，不能给已排完的任务追加组。收尾挑选次数由 `memory.resident_max_selections_per_run` 控制。
 
 - `/ai admin config set memory.self_reflection_schedule_hours 5,17` 改成每天 5 点和 17 点自省。填 0 到 23 的整点，用英文逗号隔开。自省时区用 `memory.self_reflection_timezone`，每天的请求数按这个时区统计。

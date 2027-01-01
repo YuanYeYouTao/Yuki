@@ -10,6 +10,7 @@ import shutil
 from typing import Any, cast
 
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
+from nonebot.adapters.onebot.v11.event import PokeNotifyEvent
 
 from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.media import OneBotMediaAdapter, OneBotMediaHandle
@@ -93,7 +94,7 @@ class OneBotRouteSender(OneBotMediaAdapter):
 class OneBotSender(OneBotMediaAdapter):
     """Send plain text, optionally quoting one backend-validated message."""
 
-    def __init__(self, bot: Bot, event: MessageEvent) -> None:
+    def __init__(self, bot: Bot, event: MessageEvent | PokeNotifyEvent) -> None:
         super().__init__(bot)
         self._bot = bot
         self._event = event

@@ -7,10 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 from pydantic.json_schema import SkipJsonSchema
 
 from yuki.admin.config_files import ConfigFileError, ConfigFileService
-from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
+from yuki.domain.messages import ChatMessage, ChatRequest, ChatResponse, ChatTool
 from yuki.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
+    LLMEmptyResponseError,
     LLMError,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
@@ -118,6 +119,11 @@ def _draft_key(profile: ModelProfile, api_key: SecretStr | None) -> dict[str, st
     return {profile.api_key_env: "" if api_key is None else api_key.get_secret_value()}
 
 
+def _require_answer(response: ChatResponse) -> None:
+    if not response.content.strip() and not response.tool_calls:
+        raise LLMEmptyResponseError("model returned no text or tool call")
+
+
 async def test_connection(files: ConfigFileService, source: ModelTestInput) -> ModelTestResult:
     started = perf_counter()
     accounts = None
@@ -133,7 +139,7 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
         maximum = min(16, profile.default_max_output_tokens)
         if profile.max_output_tokens_limit is not None:
             maximum = min(maximum, profile.max_output_tokens_limit)
-        await provider.complete(
+        response = await provider.complete(
             ChatRequest(
                 messages=(ChatMessage(role="user", content="Reply OK."),),
                 model=profile.model,
@@ -141,6 +147,7 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
                 thinking_enabled=False,
             )
         )
+        _require_answer(response)
         return ModelTestResult(ok=True, latency_seconds=perf_counter() - started)
     except LLMError as exc:
         return ModelTestResult(
@@ -169,12 +176,13 @@ async def check_chat_profile(
             raise ConfigFileError("validation_error") from None
     pool = ModelClientPool(secret_overrides=secrets, accounts=files.oauth_accounts)
     try:
-        await pool.get(profile.model_copy(update={"max_retries": 0})).complete(
+        response = await pool.get(profile.model_copy(update={"max_retries": 0})).complete(
             profile_request(
                 ChatRequest(messages=(ChatMessage(role="user", content="Reply OK."),), tools=tools),
                 profile,
             )
         )
+        _require_answer(response)
     finally:
         await pool.close()
 

@@ -11,6 +11,7 @@ from yuki.gateway.providers.telegram import TelegramAPIError, TelegramClient
 from yuki.gateway.registry import RegistryClosed
 from yuki.gateway.social import (
     ForwardNode,
+    NativeInteraction,
     TransportMedia,
     TransportMention,
     TransportMessage,
@@ -34,6 +35,30 @@ _NATIVE_ADDRESS = re.compile(r"@[a-zA-Z0-9_]+")
 
 
 class TelegramSocialOperations:
+    def interactions(self, kind: str) -> dict[str, NativeInteraction]:
+        return {
+            "react": NativeInteraction(
+                "设置本账号的消息回应，emoji 填 Telegram 支持的表情", self._react
+            )
+        }
+
+    async def _react(
+        self, handle: object, target: TransportTarget, reference: str, emoji: str
+    ) -> None:
+        chat, message = reference.rsplit(":", 1)
+        if chat != target.external_id:
+            raise TelegramAPIError("reaction_target_mismatch")
+        result = await cast(TelegramClient, handle).call(
+            "setMessageReaction",
+            {
+                "chat_id": chat,
+                "message_id": int(message),
+                "reaction": [{"type": "emoji", "emoji": emoji}],
+            },
+        )
+        if result is not True:
+            raise TelegramAPIError("telegram_receipt_missing", uncertain=True)
+
     def native_reference_namespace(
         self, *, account_id: str, scope: ConversationScope
     ) -> tuple[str | None, ...]:

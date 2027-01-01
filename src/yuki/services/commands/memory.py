@@ -439,7 +439,9 @@ class MemoryCommands:
                 "\n".join(
                     f"{row.public_id} [{row.mode.value}/{row.status.value}] clusters="
                     f"{row.statistics.candidate_clusters + row.statistics.distill_clusters}"
-                    f" calls={row.model_calls}"
+                    f" calls={row.model_calls} failed={row.failed_clusters}"
+                    f" stale={row.stale_clusters}"
+                    f" deferred={row.statistics.budget_deferred_clusters}"
                     for row in rows
                 )
                 or "暂无 Dream 任务。"
@@ -470,9 +472,9 @@ class MemoryCommands:
             lines = [
                 f"Dream 只读预览 cluster={preview.cluster_id} "
                 f"facts={','.join(map(str, preview.fact_ids))}",
-                f"preview={preview.preview_public_id or '-'}; execution will reuse this proposal",
+                f"preview={preview.preview_public_id or '-'} 原始输入仍匹配时可复用这份预览。",
                 f"正文 {preview.source_characters} → {preview.output_characters} 字符 "
-                f"({preview.compression_ratio:.1%})；尚未写入数据库。",
+                f"({preview.compression_ratio:.1%})。已保存预览，尚未修改记忆。",
             ]
             for index, action in enumerate(preview.actions, start=1):
                 lines.append(

@@ -7,12 +7,18 @@ material (quoted bodies, attachment indexes, voice prompts) never enters it.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from yuki.domain.audio import transcript_context
-from yuki.domain.messages import ChatMessage, sanitize_display_name, sanitize_input
+from yuki.domain.messages import (
+    ChatMessage,
+    interaction_snapshot,
+    sanitize_display_name,
+    sanitize_input,
+)
 from yuki.persistence.repository_records import EventRecord
 from yuki.time.formatting import local_datetime, local_iso, stored_utc
 
@@ -219,20 +225,26 @@ class ChatEventPromptRenderer:
     def event_content(row: EventRecord) -> str:
         """Return clean visible event content without internal transport markers."""
 
-        forwarded = any(
-            isinstance(segment, dict) and segment.get("type") == "forward"
-            for segment in row.segments
-        )
+        if not row.content and (interaction := interaction_snapshot(row.segments)):
+            detail = json.dumps(interaction, ensure_ascii=False, separators=(",", ":"))
+            return f"[平台互动 {detail}]"
+
+        return ChatEventPromptRenderer._message_content(row)
+
+    @staticmethod
+    def _message_content(row: EventRecord) -> str:
+        segment_types = {
+            str(segment.get("type", "")) for segment in row.segments if isinstance(segment, dict)
+        }
 
         def marked(content: str) -> str:
             marker = "[含合併轉發]"
             return (
-                f"{content}\n{marker}".strip() if forwarded and marker not in content else content
+                f"{content}\n{marker}".strip()
+                if "forward" in segment_types and marker not in content
+                else content
             )
 
-        segment_types = {
-            str(segment.get("type", "")) for segment in row.segments if isinstance(segment, dict)
-        }
         if row.direction == "outbound" and "image" in segment_types:
             parts = []
             for segment in row.segments:

@@ -44,6 +44,7 @@ _WAIT = {
     "time_due": "到时间",
     "conversation": "新消息",
     "question": "问题答复",
+    "space": "群开关变化",
     "owned_run": "执行结果",
     "plugin_event": "插件消息",
 }
@@ -96,17 +97,26 @@ def _stamp(entry: Entry) -> float:
     return entry.created_at.replace(tzinfo=UTC).timestamp()
 
 
+def _retry_hint(hop: dict[str, Any]) -> str:
+    delay = hop.get("retry_after_seconds")
+    return f"，服务商建议 {delay:g} 秒后重试" if delay is not None else ""
+
+
+def _hop(hop: dict[str, Any]) -> str:
+    category = hop.get("error_category") or hop.get("category", hop["outcome"])
+    return f"{hop['profile_id']} {category_words(category)}{_retry_hint(hop)}"
+
+
 def _model(info: dict[str, Any]) -> str:
     model = f"请求模型 {info.get('profile_id', '未知')}（{info.get('model', '未知')}）"
     hops = info.get("route_hops", [])
     if len(hops) > 1:
-        previous = " → ".join(
-            f"{hop['profile_id']} {category_words(hop.get('category', hop['outcome']))}"
-            for hop in hops[:-1]
-        )
+        previous = " → ".join(_hop(hop) for hop in hops[:-1])
         model += f"（备用，之前 {previous}）"
     if error := info.get("error_category"):
         model += " " + category_words(error)
+        if hops:
+            model += _retry_hint(hops[-1])
     return model
 
 

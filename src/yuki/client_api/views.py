@@ -19,9 +19,11 @@ from yuki.character.repository import CharacterRepository
 from yuki.character.soul import CharacterSoul
 from yuki.client_api.errors import ClientError
 from yuki.client_api.identity import ClientIdentityService, ClientPrincipal
+from yuki.client_api.responses import Interaction
 from yuki.client_api.sync_events import Frame, SharedSnapshot, Snapshot, StreamState
 from yuki.client_api.works import ClientWorks, root_work_query, work_access
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.domain.messages import interaction_snapshot
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
 from yuki.execution_trace.recorder import TraceRecorder
 from yuki.identity.authority import person_is_superuser
@@ -237,6 +239,15 @@ class ClientViews:
                     {
                         **fact,
                         "text": row.content,
+                        **(
+                            {
+                                "interaction": Interaction.model_validate(action).model_dump(
+                                    exclude_none=True
+                                )
+                            }
+                            if not row.content and (action := interaction_snapshot(row.segments))
+                            else {}
+                        ),
                         "binding_id": binding.id,
                         "platform": binding.platform,
                         "created_at": fact["observed_at"],

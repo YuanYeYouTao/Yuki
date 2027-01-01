@@ -565,7 +565,7 @@ class MainAgentBackend(AgentToolBackend):
                 and event.canonical_conversation_id != self._runtime.effective_conversation_id
             ):
                 raise PluginPermissionError("message is outside the original Conversation")
-        elif namespace == "social.send":
+        elif namespace in {"social.send", "social.interact"}:
             if arguments.get("file") or arguments.get("sticker"):
                 permission = PluginPermission.MESSAGE_MEDIA_SEND
             else:

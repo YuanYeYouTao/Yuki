@@ -915,9 +915,12 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | --- | --- |
 | `{"run": id}` | 核过归属的子任务、委派或命令。终态或未知状态按实际信号交付，未知不算成功。父 Work 已读过本轮结果且执行者声明 `followup` 时，委派记录等下一份结果 |
 | `{"message": true}` | 观察本会话登记水位之后的来信。直接请求仍可另行接纳，[唤醒信号](#直接请求唤醒观察者)写明由谁处理 |
+| `{"space":{"id": Space ID, "enabled": true 或 false}}` | 本人超管私聊。登记时目标已达到指定启停状态或后来真实切换到该状态。按原 Space 修订交付一次 |
 | `{"question_event_id": id}` | 被问的人对该已送达问题的答复，消息、插件通知或本人日程开的工作都可以等。id 是出站内部事件号，按[答复回执](../../src/yuki/runtime/work_replies.py)定位原 Work，见[问了谁就等谁](#问了谁就等谁) |
 | `{"seconds": n}` 或 `{"at": 带时区时间}` | 有限秒数或带时区的绝对时刻 |
 | `{"plugin_event": {plugin_id, event_type, source?}}` | 获准插件在同一会话发布的匹配事件 |
+
+登记 `space` 时只认已明确选定的内部编号，可和原问题同批等待。与群管理目录一样，只接受当前超管本人的私聊要求或本人日程，按原来源和当前人物核权。登记读当前状态，之后[实际群开关](../../src/yuki/persistence/people_repository.py)变更时在同一事务中核原等待的当前权限、目标及方向，沿原条件组推进。撤权后新的变化不会交付，已有问题仍可单独回答。命中只说明指定状态曾经成立，操作人及其会话内容不进入信号。没有选定目标的旧问题继续等原答复。见[并发回答与重启](../../tests/integration/test_space_wait_e2e.py)。
 
 登记 `run` 时，命令取台账里的原 Work，子项取给出的 Work ID。沿目标的父链核对是否属于当前工作，包含当前工作自己的命令，不展开已结束的其他分支。工作不能登记等待自身。可续接的外部委派仍按同一会话、代次和人物权限核验。见[多层归属与等待登记](../../tests/integration/test_decision_latency_e2e.py)和[委派换父](../../tests/integration/test_delegation_wait_ownership_e2e.py)。
 

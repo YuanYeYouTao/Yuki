@@ -9,6 +9,15 @@ _DECLARED = frozenset({"prompt", "queue", "watch", "steer"})
 _TOOL_ACTION = {"respond": "answer"}
 
 
+def delegation_capabilities(
+    executor: dict[str, Any], declared: list[str] | None
+) -> list[str] | None:
+    """Account quota is a device owner's query, outside an Agent share."""
+    if executor.get("grant_id") and declared:
+        return [capability for capability in declared if capability != "rate_limits"]
+    return declared
+
+
 def _no_queue(declared: frozenset[str]) -> str:
     """What the caller can still do with text this Agent does not queue."""
     steer = "只对这一轮有效的要求用 mode=steer，其余" if "steer" in declared else ""

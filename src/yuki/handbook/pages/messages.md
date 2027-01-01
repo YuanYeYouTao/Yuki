@@ -1,8 +1,8 @@
 ---
 name: messages
 kind: feature
-summary: 发消息：替你给别人或别的群带话、@ 人、引用、分条、撤回自己发的话。
-keywords: 发消息, 带话, 转告, 替我说, 通知某人, 跨平台, 艾特别人, 引用, 撤回, 删掉刚才那句, 分条, 太长, send, recall_message, reply.hard_max_messages, 带句话
+summary: 发消息：替你给别人或别的群带话、@ 人、引用、分条、撤回自己发的话，还能戳一戳和给消息贴表情。
+keywords: 发消息, 带话, 转告, 替我说, 通知某人, 跨平台, 艾特别人, 引用, 撤回, 删掉刚才那句, 分条, 太长, 戳一戳, 拍一拍, 贴表情, 表情回应, 点赞, interact, send, recall_message, reply.hard_max_messages, 带句话
 ---
 ## 做什么
 
@@ -18,6 +18,12 @@ keywords: 发消息, 带话, 转告, 替我说, 通知某人, 跨平台, 艾特�
 - “帮我跟小明说会议改到三点。”
 - “在开发群里通知一声，今晚发版。”
 - “把你刚才那句撤回。”
+
+## 戳一戳和给消息贴表情
+
+- 在 QQ 私聊说“戳我一下”，或在群里说“戳一下小明”。她只能戳当前私聊对方或当前群的成员。直接戳她时，她可以回应，也可以保持安静。别人互戳只供旁观。
+- 说“给刚才那条消息贴个赞”。QQ 的 SnowLuma 连接只支持在群里贴表情。Telegram、飞书和 Lark 也能给当前会话里的消息加表情回应。可用表情和账号权限由平台决定。发表情包见[表情](stickers.md)。
+- 她能用 `interact(action=list)` 查看当前入口支持的动作。平台接受后会记下动作，对方是否看见还不能确定。断线时结果未知的动作不会自动重发。
 
 ## 谁能用
 
@@ -41,6 +47,6 @@ keywords: 发消息, 带话, 转告, 替我说, 通知某人, 跨平台, 艾特�
 
 ## 相关
 
-- 工具：`send`、`recall_message`。
+- 工具：`send`、`interact`、`recall_message`。
 - 分条和间隔设置：`/ai admin config list reply`，例如 `reply.hard_max_messages`、`reply.delay_max_seconds`。
 - 找人找群见[联系人](contacts.md)。

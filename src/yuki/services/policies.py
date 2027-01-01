@@ -195,6 +195,12 @@ def evaluate_message(  # noqa: C901
 
     if not group_policy_effective.enabled:
         return PolicyDecision(False, reason="group_disabled")
+    if message.interaction is not None:
+        return (
+            PolicyDecision(True, reason="group_triggered")
+            if message.interaction["to_yuki"]
+            else PolicyDecision(False, reason="group_observed")
+        )
     if message.mentions_bot or prefix_triggered or direct_triggered:
         reason = "group_triggered"
     elif replies_to_bot(message, yuki_account_ids=yuki_account_ids):

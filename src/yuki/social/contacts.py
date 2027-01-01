@@ -16,9 +16,9 @@ from yuki.identity.db_models import (
     SpaceBindingModel,
 )
 from yuki.identity.person_identity import (
-    current_person_id,
     current_person_ids,
     person_family_condition,
+    person_root_id,
 )
 from yuki.persistence.models import ChatEventModel, PersonAliasModel
 from yuki.services.contact_query import ContactsQuery
@@ -212,13 +212,19 @@ async def read_contacts(
             kind, raw = await contact_subject(session, request.target)
             if context.origin == "plugin_background" and context.actor is None:
                 await service.require_notification_recipient(session, context, kind, raw)
-            if kind == "person":
-                raw = await current_person_id(session, raw)
-                subject = await session.get(CanonicalPersonModel, raw)
-                name = subject.display_name if subject is not None else None
-            else:
-                space = await session.get(CanonicalSpaceModel, raw)
-                name = space.name if space is not None else None
+            subject_query = (
+                select(CanonicalPersonModel.id, CanonicalPersonModel.display_name).where(
+                    CanonicalPersonModel.id == person_root_id(raw)
+                )
+                if kind == "person"
+                else select(CanonicalSpaceModel.id, CanonicalSpaceModel.name).where(
+                    CanonicalSpaceModel.id == raw
+                )
+            )
+            subject = (await session.execute(subject_query)).one_or_none()
+            if subject is None:
+                raise SocialError("target_not_found")
+            raw, name = subject
             label = "person" if kind == "person" else "group"
             rows = (
                 [{"kind": kind, "target_id": raw, "display_name": name}]

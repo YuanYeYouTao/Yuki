@@ -173,7 +173,7 @@ def project_replayed_result(  # noqa: C901, PLR0912
         state = _object(raw_state, {"enabled", "revision"})
         if type(state["enabled"]) is not bool or _person(resource_id) != semantic_target_id:
             raise _error()
-    elif (
+    elif (operation == CommandOperation.MODEL_TEST and "profiles" in material) or (
         operation == CommandOperation.PLUGIN_MUTATE
         and material.get("action") == "doctor"
         and isinstance(raw_state, Mapping)

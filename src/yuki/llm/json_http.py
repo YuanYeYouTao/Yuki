@@ -106,18 +106,40 @@ def _tools_digest(tools: Any) -> str | None:
 
 
 class _ObservedBody(httpx.AsyncByteStream):
-    """Observe the first raw bytes without reading ahead or changing stream ownership."""
+    """Time incoming bytes without reading ahead or changing stream ownership."""
 
-    def __init__(self, stream: httpx.AsyncByteStream, start: float, sample: dict[str, float]):
+    def __init__(
+        self, stream: httpx.AsyncByteStream, start: float, sample: dict[str, float], offsets: bool
+    ):
         self.stream = stream
         self.start = start
         self.sample = sample
+        # Only an uncompressed event stream can map a decoded byte offset back
+        # to a raw chunk. Offsets live for this response only, never in a trace.
+        self.arrivals: list[tuple[int, float]] | None = [] if offsets else None
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
+        previous = None
+        size = 0
         async for chunk in self.stream:
-            if chunk and "first_body" not in self.sample:
-                self.sample["first_body"] = time.perf_counter() - self.start
+            if chunk:
+                now = time.perf_counter() - self.start
+                if previous is None:
+                    self.sample["first_body"] = now
+                else:
+                    self.sample["max_body_gap"] = max(
+                        now - previous, self.sample.get("max_body_gap", 0)
+                    )
+                previous = now
+                if self.arrivals is not None:
+                    size += len(chunk)
+                    self.arrivals.append((size, now))
             yield chunk
+
+    def mark_output(self, end: int) -> None:
+        if self.arrivals:
+            self.sample["first_output"] = next(at for size, at in self.arrivals if size >= end)
+            self.arrivals = None
 
     async def aclose(self) -> None:
         await self.stream.aclose()
@@ -153,9 +175,14 @@ async def _observe_request(
 async def observe_model_headers(response: httpx.Response) -> None:
     timing = response.request.extensions.pop("yuki_timing", None)
     if timing is not None:
-        start, sample = timing
+        start, sample, streamed = timing
         sample["headers"] = time.perf_counter() - start
-        response.stream = _ObservedBody(cast(httpx.AsyncByteStream, response.stream), start, sample)
+        response.stream = _ObservedBody(
+            cast(httpx.AsyncByteStream, response.stream),
+            start,
+            sample,
+            streamed and not response.is_error and not response.headers.get("content-encoding"),
+        )
 
 
 class JSONHTTPProvider(LLMProvider):
@@ -327,7 +354,8 @@ class JSONHTTPProvider(LLMProvider):
         if response is not None:
             await record_http_response(response)
 
-    async def _send_attempt(self, request: httpx.Request) -> httpx.Response:
+    async def _send_attempt(self, prepared: _PreparedHTTP) -> httpx.Response:
+        request = prepared.request
         phases = current_model_phases.get()
         if phases is None:
             return await self._client.send(request)
@@ -336,7 +364,7 @@ class JSONHTTPProvider(LLMProvider):
         start = time.perf_counter()
         trace = partial(_observe_request, start, sample)
         request.extensions.setdefault("trace", trace)
-        request.extensions["yuki_timing"] = start, sample
+        request.extensions["yuki_timing"] = start, sample, prepared.payload.get("stream", False)
         try:
             response = await self._client.send(request)
             sample["body_complete"] = time.perf_counter() - start
@@ -372,7 +400,7 @@ class JSONHTTPProvider(LLMProvider):
             completion_tokens: int | None = None
             try:
                 with model_detail("transport"):
-                    response = await self._send_attempt(prepared.request)
+                    response = await self._send_attempt(prepared)
                 try:
                     body, rejection = self._decode(response)
                 except ValueError as exc:

@@ -38,6 +38,7 @@ _ACTIONS = frozenset(
         "send_message_sequence",
         "send_file_caption",
         "poke_person",
+        "interact",
         "recall_own_message",
     }
 )

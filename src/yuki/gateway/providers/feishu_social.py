@@ -14,6 +14,8 @@ from yuki.gateway.providers.feishu import FeishuAPIError, FeishuClient, decode_a
 from yuki.gateway.registry import RegistryClosed
 from yuki.gateway.social import (
     ForwardNode,
+    NativeGroup,
+    NativeInteraction,
     TransportEffectError,
     TransportMention,
     TransportMessage,
@@ -97,6 +99,38 @@ def _text_parts(message: TransportMessage) -> tuple[TransportMessage, ...]:
 
 
 class FeishuSocialOperations:
+    async def list_groups(self, handle: object) -> list[NativeGroup]:
+        client = cast(FeishuClient, handle)
+        groups: list[NativeGroup] = []
+        params: dict[str, str] = {}
+        while True:
+            response = await client.call("GET", "/open-apis/im/v1/chats", params=params)
+            page = response["data"]
+            groups.extend(
+                NativeGroup.from_listing(row["chat_id"], row.get("name")) for row in page["items"]
+            )
+            if not page["has_more"]:
+                return groups
+            token = page["page_token"]
+            if not token or token == params.get("page_token"):
+                raise FeishuAPIError("feishu_invalid_group_page")
+            params = {"page_token": token}
+
+    def interactions(self, kind: str) -> dict[str, NativeInteraction]:
+        return {"react": NativeInteraction("添加表情回复，emoji 填平台 emoji_type", self._react)}
+
+    async def _react(
+        self, handle: object, target: TransportTarget, reference: str, emoji: str
+    ) -> None:
+        result = await cast(FeishuClient, handle).call(
+            "POST",
+            f"/open-apis/im/v1/messages/{quote(reference, safe='')}/reactions",
+            json={"reaction_type": {"emoji_type": emoji}},
+        )
+        data = result.get("data")
+        if not isinstance(data, dict) or not data.get("reaction_id"):
+            raise FeishuAPIError("feishu_receipt_missing", uncertain=True)
+
     def native_reference_namespace(
         self, *, account_id: str, scope: ConversationScope
     ) -> tuple[str | None, ...]:

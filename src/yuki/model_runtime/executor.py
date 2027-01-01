@@ -744,9 +744,14 @@ class TaskModelExecutor:
                         "profile_id": profile.id,
                         "outcome": "failed_not_accepted" if switchable else "failed",
                         "category": _failure_category(exc),
+                        "error_category": type(exc).__name__,
                         "physical": attempts.requests,
                     }
                 )
+                if isinstance(exc, LLMError) and "retry_after_seconds" in exc.diagnostics:
+                    hops[-1]["retry_after_seconds"] = exc.diagnostics["retry_after_seconds"]
+                    if phases is not None:
+                        phases.metadata["route_hops"] = hops
                 if not switchable or isinstance(exc, asyncio.CancelledError):
                     _chain_diagnostics(exc, hops, physical, not_accepted, unknown_usage)
                     raise

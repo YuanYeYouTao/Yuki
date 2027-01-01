@@ -136,6 +136,7 @@ class CommandService:
                 admin_operations.model,
                 model_executor,
                 chat_tools,
+                runtime_config,
             ),
             lookup=Lookup(runtime_config.registry),
         )

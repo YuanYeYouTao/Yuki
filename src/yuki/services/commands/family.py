@@ -37,6 +37,8 @@ class Command:
     example_message: str = ""
     # A query can record usage or a control receipt that the next call observes.
     ordered: bool = False
+    # Legacy switches spell the target before the action, as in group current enable.
+    target_first: bool = False
 
     @property
     def requires_message(self) -> bool:
@@ -51,8 +53,6 @@ class Family:
     keywords: tuple[str, ...] = ()
     # Commands sharing a first word ("dream plan", "dream start") fold into one help line.
     groups: tuple[tuple[str, str], ...] = ()
-    # ``group <target> enable`` keeps the grammar of the pre-ingress recovery adapter.
-    target_first: bool = False
 
     def command(self, name: str) -> Command | None:
         return next((item for item in self.commands if item.name == name), None)

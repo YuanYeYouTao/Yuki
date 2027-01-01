@@ -24,8 +24,8 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuki.external_agents.capabilities import input_refusal
-from yuki.external_agents.cards import encode_card
+from yuki.external_agents.capabilities import delegation_capabilities, input_refusal
+from yuki.external_agents.cards import encode_card, native_error
 from yuki.external_agents.db_models import (
     AgentEventModel,
     AgentGrantModel,
@@ -804,6 +804,7 @@ class Delegations:
                         executor_json,
                         AgentInstanceModel,
                         AgentGrantModel.revoked_at,
+                        AgentGrantModel.label.label("shared_name"),
                     )
                     .select_from(children)
                     .join(work, work.c.id == children.c.work_id)
@@ -891,6 +892,9 @@ class Delegations:
                 await _add_owner_status(
                     reader, card, row[AgentInstanceModel], key in revoked, held_owners
                 )
+            card["executor"]["capabilities"] = delegation_capabilities(
+                executor, card["executor"]["capabilities"]
+            )
             cards[key] = card
         return cards
 
@@ -985,6 +989,19 @@ def operation_entry(item: AgentOperationModel, *, revoked: bool = False) -> dict
         "created_at": item.created_at.replace(tzinfo=UTC).isoformat(),
         "actor_person_id": item.actor_person_id,
     }
+    if item.action in {"queue", "steer"} and not revoked:
+        # The operation can be registered long before the connector's first answer.
+        if not result:
+            entry["status"] = "submitted"
+        entry.update(
+            admitted=result.get("admitted"),
+            executed=result.get("executed"),
+            disposition=result.get("disposition"),
+            native_error=native_error(result),
+            target_operation_id=command.get("arguments", {}).get("operation_id"),
+        )
+        if item.session_id and (merged := result.get("merged_into_execution")):
+            entry["merged_into_execution"] = execution_key(item.session_id, merged)
     if item.action in {"prompt", "queue", "followup"}:
         arguments = command.get("arguments", {})
         if item.session_id and item.native_execution_id:
@@ -1033,7 +1050,8 @@ def _summary(
     )
     outstanding = any(op.outstanding for op in operations)
     state = delegation_state(row["state"], row["reason"])
-    agent = catalog.get("label") or executor.get("agent_label")
+    grant = executor.get("grant_id")
+    agent = row["shared_name"] if grant else catalog.get("label") or executor.get("agent_label")
     ended = {"completed": "已完成", "failed": "已失败", "cancelled": "已结束"}
     status_line = {
         "running": f"{agent} 正在运行",
@@ -1062,8 +1080,8 @@ def _summary(
     return {
         "id": work_id,
         "executor": {
-            "device_id": executor.get("device_id"),
-            "agent": executor.get("grant_id") or executor.get("instance_id"),
+            **({"shared": True} if grant else {"device_id": executor.get("device_id")}),
+            "agent": grant or executor.get("instance_id"),
             "label": agent,
             "session": session_id,
             # What the instance last declared (queue, steer, …); the device decides.

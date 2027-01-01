@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -119,7 +120,10 @@ class ModelOperations:
         except LLMInvalidRequestError:
             return "服务商拒绝了带工具的请求"
         except LLMError as exc:
-            return failure_words(exc) or "服务商没有返回可用的回答"
+            reason = failure_words(exc) or "服务商没有返回可用的回答"
+            if (delay := exc.diagnostics.get("retry_after_seconds")) is not None:
+                reason += f"，服务商建议本次拒绝后 {delay:g} 秒再试"
+            return reason
         except ConfigFileError as exc:
             raise fail(ProblemCode(exc.category)) from None
         return None
@@ -249,17 +253,44 @@ class ModelOperations:
         self,
         principal: ControlPrincipal,
         command: ControlCommand,
-        profile: str,
+        profiles: tuple[str, ...],
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
+        limit: int,
     ) -> ControlResult:
         operation = CommandOperation.MODEL_TEST.value
+        target = profiles[0] if len(profiles) == 1 else "model_profiles"
 
         async def effect() -> CommandSuccess:
-            await self._require_chat(principal, profile, command.expected_revision, tools)
-            return outcome(profile, command.expected_revision, "answered", operation)
+            version = command.expected_revision
+            if len(profiles) == 1:
+                await self._require_chat(principal, target, version, tools)
+                return outcome(target, version, "answered", operation)
+
+            fixed = await tools()
+            slots = asyncio.Semaphore(limit)
+
+            async def declarations() -> tuple[ChatTool, ...]:
+                return fixed
+
+            async def probe(profile: str) -> str | None:
+                async with slots:
+                    try:
+                        return await self.check_chat(principal, profile, version, declarations)
+                    except ControlCommandError as exc:
+                        return exc.problem.code.value
+
+            async with asyncio.TaskGroup() as group:
+                checks = {name: group.create_task(probe(name)) for name in profiles}
+            state: dict[str, JsonValue] = {
+                "resource": target,
+                "revision": version,
+                "status": "tested",
+                "diagnostics": {name: check.result() for name, check in checks.items()},
+            }
+            return CommandSuccess(target, version, "model", target, {}, state, state)
 
         return await self.executor.external_command(
-            principal, command, operation, "control.config.file.mutate", profile, "test", effect
+            principal, command, operation, "control.config.file.mutate", target, "test", effect
         )
 
     async def set_chat_route(

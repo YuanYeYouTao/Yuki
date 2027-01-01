@@ -4,8 +4,8 @@ Failure cases were listed before the implementation in
 docs/operations/tool-surface-cutover-20261107.md. This file covers the
 cross-cutting ones; each domain has its own E2E test.
 
-* A1/A2: the frozen manifest of the offline application is exactly the 29
-  tools (the cutover surface plus computer/browser, draw and yuki, minus the two
+* A1/A2: the frozen manifest of the offline application is exactly the current
+  tools (the cutover surface plus computer/browser, draw, interact and yuki, minus the two
   coding-agent tools whose native agents became subtask executors, contract 42),
   no old or deleted name is declared, every history-map successor is declared
   (except the retired coding-agent name, which has no successor).
@@ -58,6 +58,7 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 TOOLS = {
     "send",
     "recall_message",
+    "interact",
     "read_chat",
     "find_contacts",
     "get_members",
@@ -193,7 +194,6 @@ async def test_offline_app_freezes_exactly_the_new_tool_surface(database, tmp_pa
         "json_bytes_utf8": sum(item["json_bytes_utf8"] for item in manifest.values()),
     }
     _write("manifest.json", {"baseline": BASELINE, "totals": totals, "tools": manifest})
-    assert totals["tools"] == 29
     assert {"event_id", "conversation_id", "previous_id"} <= set(
         manifest["manage_task"]["parameters"]
     )

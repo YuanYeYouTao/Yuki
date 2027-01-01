@@ -179,8 +179,10 @@ yuki memory profile status
 `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN`（默认 48），沉淀和整理共用簇名额
 `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN`（默认 48），常驻核心集、画像与经历比较另计。
 
-超级管理员可让 Yuki 用 `yuki` 工具改上限，或直接执行 `/ai admin config set memory.dream_max_model_calls_per_run 80`。下一次真实请求就按新上限和原计数检查。若原任务已经收尾，用 `/ai admin memory dream show <编号>` 查各组，按需用 `/ai admin memory dream retry <编号>` 补跑失败、过期和因预算延后的组。需要继续已取消的任务用 `resume`。增加今后增量规划的组数用 `memory.dream_max_clusters_per_run`。
+超级管理员可让 Yuki 用 `yuki` 工具改上限，或直接执行 `/ai admin config set memory.dream_max_model_calls_per_run 80`。下一次真实请求就按新上限和原计数检查。若原任务已经收尾，用 `/ai admin memory dream show <编号>` 查各组，按需用 `/ai admin memory dream retry <编号>` 补跑失败和因预算延后的组。需要继续已取消的任务用 `resume`。增加今后增量规划的组数用 `memory.dream_max_clusters_per_run`。
 
+- `stale_clusters` 记录当时来源已经变化的组。原组不再补跑，仍有整理价值的当前版本由后续增量规划选择。无需手动建全量计划。
+- `DreamHealth.planned_clusters` 是手动计划中待启动的组，`pending_clusters` 才是运行中待处理的组。
 - `DreamHealth.undistilled_episodes`：还没沉淀过的经历数。连续几晚只增不减，说明新经历超过了当晚上限，或同一会话一直失败。
 - `DreamHealth.unreviewed_facts`：active / 争议、且没有 checkpoint 或 checkpoint 签名已变的事实数。
   需要更快消化时可临时调高上面两个配置几天再改回，请求也相应变多。

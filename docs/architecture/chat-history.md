@@ -35,7 +35,8 @@ platform 为真实平台标识，scope 可选 private/group；所有来源条件
 account 按平台原生账号或群号精确匹配，人物取该账号当前 active 的 AccountAssignment 所属 Person（合并后取当前根），
 群取 active SpaceBinding，已结束的归属不产生候选，也不按昵称或旧绑定重建归属；platform 与 type 只收窄范围。
 空页附 `note` 说明只覆盖已观察的人物和群、不代表对方不存在或不是好友，并给出可换用的参数；非空页不附。
-已知内部 ID 用 target 直接读取（停用的人物和已结束的入口仍可发现）；
+已知内部 ID 用 target 直接读取，停用的人物和已结束的入口仍可发现。不存在的 Person、Space 或入口返回 `target_not_found`。
+普通群候选只发现启用的群，跨群管理和实时账号列表见[管理目录](control-plane-foundation.md#聊天中的管理)。
 原 subject_ref、current_speaker 等人物引用选择器已删除。来源按原入口事实读取，legacy 缺失时保未知，
 不按今日主动发送路由猜测。历史入口不要求目标现在启用、Binding active 或曾有真人入站；
 当前 actor、实际委托与插件批准仍在读取处核验，发送沿自己的当前资格执行。

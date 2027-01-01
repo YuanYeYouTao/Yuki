@@ -75,7 +75,11 @@ SELF kind/category/key 不设固定标签白名单；私聊资料向 global 传�
 
 全局配置提交后，修改开关、时间、时区或轮询间隔会唤醒调度器。规划参数在下一轮规划时读取，已存的组和已付输出不变。输入、依据和输出预算用于后续请求。`memory_dream_max_model_calls_per_run` 限制每轮实际请求数（默认 48 次），包括传输和格式重试。每次派发前在同一写事务内按当前上限和原有 `model_calls` 记账，调低不撤销在途请求，调高不重置计数。收尾时的常驻记忆、经历目录和画像另取一批 `memory_resident_max_selections_per_run` 名额。
 
-`resume` 用于继续已取消的任务。`retry` 与 `operation retry dream:<编号>` 在取得独占执行权的同一事务内，只重排原任务的失败、过期和因预算延后的组，提交后才唤醒执行器。即使任务状态为 `completed`，也可能有 `skipped` 且错误为 `budget_deferred` 的组。补跑保留成功组、原快照、已用次数和发布位置。已发布的任务不会再领取一批全局挑选名额。
+`resume` 用于继续已取消的任务。`retry` 与 `operation retry dream:<编号>` 在取得独占执行权的同一事务内，只重排原任务的失败和因预算延后的组，提交后才唤醒执行器。即使任务状态为 `completed`，也可能有 `skipped` 且错误为 `budget_deferred` 的组。补跑保留成功组、原快照、已用次数和发布位置。已发布的任务不会再领取一批全局挑选名额。
+
+整理时的纠错、撤回、隔离、到期或同轮前组替换都可能使旧来源失效。预览与执行核对原 ID 和版本，执行写入前再次核对当前资格、证据与决定对应的来源。失效组保留 `stale` 和 `snapshot_changed`，不计入成功或失败，不重排、不改指后继。该轮其余组照常收尾发布。原组数量见 `stale_clusters`，它只记录当时失效的快照。后续增量规划照常从未读经历和有效变化事实中选择候选，旧组没有写入审阅点，也不会触发全量计划。
+
+手动计划的待启动组看 `DreamHealth.planned_clusters`，运行中待处理的组看 `pending_clusters`。只读预览另看 `preview_ready` 和 `preview_stale`。实际仍待沉淀、审阅的来源看 `undistilled_episodes` 和 `unreviewed_facts`。新组覆盖后，原组的失效记录仍保留。
 
 ### 从经历沉淀
 
@@ -121,7 +125,7 @@ merge 的 anchor 由模型选正文更完整的一条，一样完整就选更早
 较晚的一条说得更全时，保留的是它的正文。synthesize 的锚点仍是最早的一条。
 
 模型引用了输入里没有的编号时，只丢弃那一个 action，同组其他结果照常写入，不再买一次。
-一组处理时出了任何错误，都只把这一组记为 `failed`，留给下一晚；其余组继续，运行照常结束并发布。
+供应商或执行失败只把对应组记为 `failed`。其余组继续，运行照常结束并发布。
 
 没有 embedding 连接（未启用，或启用而没有可用的 Provider）时，Dream 照常沉淀、整理并发布常驻记忆、画像与经历目录；
 分组相似度改由 `memory_key` 与正文的词项余弦给出（[`text_neighbors`](../../src/yuki/memory/lexical.py)，

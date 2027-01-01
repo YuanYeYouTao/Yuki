@@ -25,8 +25,9 @@ from pydantic import PrivateAttr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
+from yuki.admin.audit import PLUGIN_GROUP_SWITCH, add_audit_event
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import RuntimeConfigSnapshot
+from yuki.admin.models import ControlAuditRef, RuntimeConfigSnapshot
 from yuki.automation.models import AutomationRecord
 from yuki.automation.service import AutomationService
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -1253,17 +1254,41 @@ class _GroupFacade:
             mutation=True,
         )
         assert invocation is not None
-        await self._host._require_privileged(invocation)
-        target = await self._host._require_group_scope(invocation, group_id)
-        groups = self._host._services.groups
-        if not isinstance(value, bool):
-            raise ValueError("group setting value must be boolean")
-        if key == "enabled":
-            row = await groups.set_enabled(target, value)
-        elif key == "autonomous_enabled":
-            row = await groups.set_autonomous_enabled(target, value)
-        else:
-            return _unavailable("only enabled and autonomous_enabled are reviewed")
+        services = self._host._services
+        async with services.database.immediate_session() as session:
+            await self._host._require_privileged(invocation, session=session)
+            target = await self._host._require_group_scope(invocation, group_id, session=session)
+            if not isinstance(value, bool):
+                raise ValueError("group setting value must be boolean")
+            if key == "enabled":
+                row = await services.groups.set_enabled(target, value, session=session)
+                await add_audit_event(
+                    session,
+                    actor=ControlAuditRef(
+                        user_id=invocation.actor_user_id,
+                        principal_kind="person",
+                        principal_id=invocation.actor_person_id,
+                        conversation_key=invocation.legacy_conversation_key or "",
+                    ),
+                    capability=PluginPermission.GROUP_SETTINGS_WRITE.value,
+                    operation=PLUGIN_GROUP_SWITCH,
+                    target_type="group",
+                    target_id=target,
+                    before=None,
+                    after={
+                        "plugin_id": invocation.plugin_id,
+                        "source_event_id": invocation.source_event_id,
+                        "execution_id": invocation.actor.execution_id if invocation.actor else None,
+                        "status": "enabled" if row.enabled else "disabled",
+                    },
+                    success=True,
+                    error_category=None,
+                    duration_seconds=0,
+                )
+            elif key == "autonomous_enabled":
+                row = await services.groups.set_autonomous_enabled(target, value, session=session)
+            else:
+                return _unavailable("only enabled and autonomous_enabled are reviewed")
         await self._host._audit(
             invocation,
             operation=f"group.set.{key}",

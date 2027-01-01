@@ -101,6 +101,10 @@ class QuestionCondition(BaseModel):
     kind: Literal["question"]
 
 
+class SpaceCondition(BaseModel):
+    kind: Literal["space"]
+
+
 class PluginEventCondition(BaseModel):
     kind: Literal["plugin_event"]
     plugin_id: str
@@ -116,6 +120,7 @@ WaitCondition = Annotated[
     TimeDueCondition
     | ConversationCondition
     | QuestionCondition
+    | SpaceCondition
     | PluginEventCondition
     | OwnedRunCondition,
     Field(discriminator="kind"),
@@ -221,7 +226,14 @@ class Transcript(PublicProjection):
     source: str
 
 
+class Interaction(BaseModel):
+    action: Literal["poke", "react"]
+    event_id: int | None = None
+    emoji: str | None = None
+
+
 class Event(PublicProjection):
+    interaction: Interaction | None = None
     sender_display_name: str | None = None
     id: int
     event_id: int

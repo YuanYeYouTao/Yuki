@@ -58,6 +58,8 @@ revision。群自主提议只有 `off` 和 `semantic` 两种状态。总开关�
 普通接话沿真人来源，自主提议沿 SELF 来源。已有 queued/running Work
 不封住真实新提议，执行容量沿原 Work 调度处理；等待和暂停继续保留原恢复身份。
 
+QQ 戳一戳使用平台通知里的实际目标。直接戳到当前账号时按原入口接纳，是否回应、是否戳回由 Yuki 决定。同群其他成员互戳只留作观察，不触发普通接话或自主提议。关闭群不唤醒。原始说明保留在互动段，不能成为发言、命令或提及。
+
 群里叫角色名字是明确呼叫，与原生 `@`、回复 Yuki、前缀和命令同属直接入口（#653），
 不受 `require_mention`、`auto_reply_enabled` 与 `semantic_participation_enabled` 影响，沿同一条
 `USER_MESSAGE` 链即时处理（admission reason `group_name_call`）。名字取当前角色资料的 `display_name`

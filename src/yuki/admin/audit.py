@@ -8,12 +8,14 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.admin.authority.command_types import CommandOperation
 from yuki.admin.models import AdminOperationEvent
 from yuki.persistence.database import Database
 from yuki.persistence.models import AdminOperationEventModel
+from yuki.time.formatting import stored_utc
 
 _SECRET_KEYS = (
     "api_key",
@@ -142,6 +144,41 @@ async def add_audit_event(
     session.add(row)
     await session.flush()
     return row
+
+
+PLUGIN_GROUP_SWITCH = "group.set.enabled"
+
+
+async def group_switches(
+    session: AsyncSession, space_id: str, since: datetime, until: datetime
+) -> list[tuple[datetime, bool]]:
+    """Successful switches through a history page, including its starting state.
+
+    Group commands and plugin settings record status on the group. Native
+    recovery records the Space snapshot and can only enable. Take the last
+    pre-page row from each target index, never the full history of a Space.
+    """
+    audit = AdminOperationEventModel
+    types = ("group", "space")
+    changes = select(
+        audit.id, audit.created_at, func.json_extract(audit.after_json, "$.status")
+    ).where(
+        audit.target_id == space_id,
+        audit.success.is_(True),
+        audit.operation.in_((CommandOperation.GROUP_MUTATE.value, PLUGIN_GROUP_SWITCH, "recover")),
+    )
+    page = changes.where(audit.target_type.in_(types), audit.created_at.between(since, until))
+    anchors = [
+        select(
+            changes.where(audit.target_type == kind, audit.created_at < since)
+            .order_by(audit.created_at.desc(), audit.id.desc())
+            .limit(1)
+            .subquery()
+        )
+        for kind in types
+    ]
+    rows = await session.execute(union_all(page, *anchors).order_by("created_at", "id"))
+    return [(stored_utc(stamp), status != "disabled") for _, stamp, status in rows]
 
 
 class AdminAuditService:

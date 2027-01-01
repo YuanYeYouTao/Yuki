@@ -49,7 +49,12 @@ from yuki.identity.canonical_repository import (
     forget_person_by_id,
     trip,
 )
-from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel, PresenceModel
+from yuki.identity.db_models import (
+    CanonicalPersonModel,
+    CanonicalSpaceModel,
+    IdentityBindingModel,
+    PresenceModel,
+)
 from yuki.identity.ownership_interval import BindingOwnership
 from yuki.identity.person_identity import person_family_ids
 from yuki.identity.person_state import (
@@ -1711,8 +1716,16 @@ class GroupSettingsRepository:
         if session is None:
             async with self._database.immediate_session() as owned_session:
                 return await self.set_enabled(group_id, enabled, session=owned_session)
-        now = datetime.now(UTC)
-        return await set_canonical_space_flags(session, group_id, enabled=enabled, now=now)
+        from yuki.runtime.work_wait import WorkWaitRepository
+
+        space = await session.get(CanonicalSpaceModel, group_id)
+        before = space.enabled if space else None
+        setting = await set_canonical_space_flags(
+            session, group_id, enabled=enabled, now=datetime.now(UTC)
+        )
+        if space is not None and space.enabled != before:
+            await WorkWaitRepository.space_changed(session, space)
+        return setting
 
     async def set_autonomous_enabled(
         self,

@@ -31,6 +31,7 @@ from yuki.gateway.providers.qq_official_store import (
 from yuki.gateway.registry import RegistryClosed
 from yuki.gateway.social import (
     ForwardNode,
+    NativeInteraction,
     TransportMedia,
     TransportMention,
     TransportMessage,
@@ -227,6 +228,9 @@ async def send_message(
 
 
 class QQOfficialSocialOperations:
+    def interactions(self, kind: str) -> dict[str, NativeInteraction]:
+        return {}
+
     def native_reference_namespace(
         self, *, account_id: str, scope: ConversationScope
     ) -> tuple[str | None, ...]:

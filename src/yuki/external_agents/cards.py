@@ -57,7 +57,7 @@ def encode_card(card: dict[str, Any]) -> str:
     )
 
 
-def _native_error(payload: dict[str, Any]) -> dict[str, Any] | None:
+def native_error(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Protocol discriminants only. Native messages and tag data stay on the timeline."""
     fields: dict[str, Any] = {}
     error = payload.get("error")
@@ -121,7 +121,7 @@ def external_agent_card(
     summary = next(
         (payload[key] for key in _SUMMARY_KEYS if isinstance(payload.get(key), str)), None
     )
-    failure = _native_error(payload) if status == "failed" else None
+    failure = native_error(payload) if status == "failed" else None
     if failure and len(encode_card(failure)) > budget:
         # A truncated discriminator could name a different failure.
         truncated.append("native_error")

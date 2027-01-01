@@ -197,8 +197,9 @@ async def test_plan_refresh_and_same_request_retry(database, monkeypatch, tmp_pa
     assert timing["authorization"] >= timing["authorization_refresh"] >= 2 * server.token_delay
     assert len(row["http_seconds"]) == 2
     original, resend = row["http_seconds"]
-    assert set(original) == {*_CONNECT_STAGES, *_POST_STAGES}
-    assert set(resend) == set(_POST_STAGES)
+    assert set(original) - {"max_body_gap"} == {*_CONNECT_STAGES, *_POST_STAGES}
+    assert set(resend) == {*_POST_STAGES, "first_output", "max_body_gap"}
+    assert resend["first_body"] <= resend["first_output"] <= resend["body_complete"]
 
 
 async def test_concurrent_api_calls(database, monkeypatch, tmp_path):

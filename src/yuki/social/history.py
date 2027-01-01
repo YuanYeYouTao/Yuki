@@ -19,6 +19,7 @@ from yuki.conversation.media_index import (
     observe_media_slots,
     segment_snapshot,
 )
+from yuki.domain.messages import interaction_snapshot
 from yuki.emoji.library import sticker_index_candidate
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.gateway.registry import RegistryClosed, require_capability
@@ -578,6 +579,8 @@ def chat_event(row: EventRecord, *, with_conversation: bool = False) -> dict[str
         ],
         "occurred_at": view["occurred_at"],
     }
+    if not row.content:
+        value["interaction"] = interaction_snapshot(row.segments)
     if view["observed_at"] != view["occurred_at"]:
         value["observed_at"] = view["observed_at"]
     if view["event_kind"] != "message":

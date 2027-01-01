@@ -126,7 +126,7 @@ def execution_evidence(  # noqa: C901, PLR0912
                 if isinstance(item.get("artifact_id"), str):
                     artifacts.append(item["artifact_id"])
                 if (
-                    reading == "send"
+                    reading in {"send", "interact"}
                     and item.get("status") == "succeeded"
                     and type(item.get("event_id")) is int
                 ):

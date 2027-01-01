@@ -47,6 +47,8 @@ async def feishu_env(database, tmp_path):
             payload = {"tenant_access_token": "offline-token", "expire": 7200}
         elif path == "/open-apis/bot/v3/info":
             payload = {"bot": {"open_id": "ou_yuki", "app_name": "Yuki"}}
+        elif path.endswith("/reactions"):
+            payload = {"data": {"reaction_id": "reaction-42"}}
         elif path.endswith("/members/is_in_chat"):
             payload = {"data": {"is_in_chat": True}}
         elif path.endswith("/reply") or (path.endswith("/messages") and request.method == "POST"):

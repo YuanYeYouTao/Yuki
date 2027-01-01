@@ -197,7 +197,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
         if not isinstance(message, dict):
             raise LLMInvalidResponseError("provider returned no message")
         finish = first.get("finish_reason")
-        if finish not in {None, "stop", "length", "tool_calls", "function_call"}:
+        if finish not in (None, "stop", "length", "tool_calls", "function_call"):
             raise LLMInvalidResponseError("provider rejected or failed the completion")
         raw_content = message.get("content")
         content = raw_content if isinstance(raw_content, str) else ""
@@ -206,7 +206,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
                 part["text"]
                 for part in raw_content
                 if isinstance(part, dict)
-                and part.get("type") in {"text", "output_text"}
+                and part.get("type") in ("text", "output_text")
                 and isinstance(part.get("text"), str)
             )
         calls: list[ToolCall] = []

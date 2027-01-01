@@ -26,7 +26,7 @@ _KINDS: dict[str, str] = {
     **dict.fromkeys(_COMMAND_TOOLS, "terminal"),
     "computer": "computer",
     "browser": "browser",
-    **dict.fromkeys(("send", "recall_message"), "message"),
+    **dict.fromkeys(("send", "recall_message", "interact"), "message"),
     **dict.fromkeys(("read_chat", "find_contacts", "get_members"), "chat"),
     "web_search": "search",
     "read_webpage": "web",

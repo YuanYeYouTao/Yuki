@@ -120,6 +120,27 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
             effect="platform_send",
         ),
         _tool(
+            "interact",
+            "当前会话的原生互动。list 查当前入口支持的动作和表情格式。"
+            "poke 戳私聊对方或群成员；react 给一条消息贴表情。成功仅表示平台接受，未知不重发。",
+            {
+                "action": {"type": "string", "enum": ["list", "poke", "react"]},
+                "assignment_id": {
+                    **_ID,
+                    "description": "仅群聊 poke，取 get_members 中目标成员的当前归属 ID",
+                },
+                "event_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "react 的内部消息事件 ID",
+                },
+                "emoji": {"type": "string", "minLength": 1, "description": "react 的平台原生表情"},
+            },
+            namespace="social.interact",
+            effect="platform_mutate",
+            required=("action",),
+        ),
+        _tool(
             "recall_message",
             "撤回自己发送的一条消息；只能由原发送账号撤回。",
             {"event_id": {"type": "integer", "minimum": 1}},

@@ -72,6 +72,7 @@ class AdminChatCommands:
         lookup: Lookup,
     ) -> None:
         self.lookup = lookup
+        self.lookup.sources.append(models.entries)
         self.operations, self.queries = operations, queries
         self.config, self.profiles, self.memory, self.models = config, profiles, memory, models
         identity = IdentityAdminCommands(operations, queries)
@@ -201,7 +202,12 @@ class AdminChatCommands:
                 return f"操作未完成：{exc.code}。{exc.message}"
             return f"操作未完成：{exc.message}"
 
-    async def _group(self, caller: Caller, action: str, argument: str) -> str:
+    async def _group(self, caller: Caller, action: str, argument: str) -> Any:
+        if action == "list":
+            return await self.operations.group.directory(caller.person, argument)
+        if action == "live":
+            presence, _, query = argument.partition(" ")
+            return await self.operations.platform.groups(caller.person, presence, query.strip())
         if not argument or len(argument.split()) > 1:
             raise UsageProblem()
         principal, actor = caller.person, caller.actor
@@ -216,7 +222,7 @@ class AdminChatCommands:
             async with self.operations.executor.database.read_session() as session:
                 row = await session.get(CanonicalSpaceModel, space)
                 if row is None:
-                    raise ValueError("没有找到该 Space。")
+                    raise ValueError("没有找到该 Space。私聊用 group list 查群名或群号。")
                 before = row.enabled
                 return row.revision
 
