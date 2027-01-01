@@ -244,6 +244,14 @@ def mention_snapshots(segments: tuple[dict[str, Any], ...]) -> tuple[dict[str, A
     )
 
 
+def interaction_snapshot(segments: tuple[dict[str, Any], ...]) -> dict[str, Any] | None:
+    """Non-speech native actions occupy their own event."""
+    for segment in segments:
+        if segment.get("type") == "interaction" and isinstance(data := segment.get("data"), dict):
+            return data
+    return None
+
+
 def quote_snapshot(segments: tuple[dict[str, Any], ...]) -> str | None:
     """The platform's text of an off-ledger quote, as the event recorded it at ingest."""
     for segment in segments:
@@ -301,6 +309,7 @@ class InboundMessage:
     # Transport variants of this delivery only. The original receipt keeps event_type.
     receipt_aliases: tuple[str, ...] = ()
     client_request_id: str | None = None
+    interaction: dict[str, Any] | None = None
 
     @property
     def source_key(self) -> str:
