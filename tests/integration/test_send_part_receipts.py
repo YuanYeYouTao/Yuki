@@ -218,18 +218,20 @@ async def test_send_parts_name_kind_and_state_in_result_and_query(
 
 
 @pytest.mark.parametrize(
-    ("code", "category", "split"),
+    ("code", "category", "parts"),
     [
-        (1200, "onebot_action_failed_1200", False),
-        (-23, "onebot_action_failed_neg_23", True),
-        (None, "ActionFailed", False),
-        ("secret", "ActionFailed", False),
-        (False, "ActionFailed", False),
-        (10**70, "ActionFailed", False),
+        (1200, "onebot_action_failed_1200", ("LOST",)),
+        (-23, "onebot_action_failed_neg_23", ("OK", "LOST", "TAIL")),
+        pytest.param(100, "onebot_action_failed_100", ("OK", "LOST"), id="100-last"),
+        pytest.param(100, "onebot_action_failed_100", ("OK", "LOST", "TAIL"), id="100-middle"),
+        (None, "ActionFailed", ("LOST",)),
+        ("secret", "ActionFailed", ("LOST",)),
+        (False, "ActionFailed", ("LOST",)),
+        (10**70, "ActionFailed", ("LOST",)),
     ],
 )
 async def test_onebot_failed_answer_keeps_original_unknown_receipt(
-    database, tmp_path, tool_delivery_evidence, monkeypatch, code, category, split
+    database, tmp_path, tool_delivery_evidence, monkeypatch, code, category, parts
 ):
     _, evidence = tool_delivery_evidence
     case = await setup_run(database, tmp_path, mode="silent")
@@ -251,12 +253,11 @@ async def test_onebot_failed_answer_keeps_original_unknown_receipt(
 
     env.bot.call_api = faulty
     replies = []
-    evidence.update(physical=physical, replies=replies)
+    evidence.update(planned=parts, physical=physical, replies=replies)
 
     def respond(request):
         if len(case.provider.requests) == 1:
-            text = "OK\nLOST\nTAIL" if split else "LOST"
-            return _tool("send", {"text": text}, "original-send")
+            return _tool("send", {"text": "\n".join(parts)}, "original-send")
         replies.append(json.loads(request.messages[-1].content))
         if len(replies) == 1:
             target = {"operation_id": replies[0]["operation_id"]}
@@ -281,20 +282,21 @@ async def test_onebot_failed_answer_keeps_original_unknown_receipt(
         SocialContext("restart", "read-original", source),
         router=restarted,
     )
-    assert physical == (["OK", "LOST"] if split else ["LOST"])
+    assert physical == list(parts[:2])
     assert "secret" not in json.dumps(evidence)
     assert sent["status"] == "unknown"
     assert "event_id" not in sent
     for receipt in (read["receipt"], evidence["restart"]["receipt"]):
         assert receipt["operation_id"] == operation_id
         assert receipt["receipt_status"] == "unknown"
-        if split:
+        if len(parts) > 1:
             assert receipt["parts"] == sent["parts"]
             assert [part["status"] for part in sent["parts"]] == [
                 "succeeded",
                 "unknown",
                 "not_sent",
-            ]
+            ][: len(parts)]
+            assert sent["parts"][0]["event_id"]
             assert sent["parts"][1]["error"] == category
         else:
             assert sent["error_category"] == receipt["error_category"] == category
