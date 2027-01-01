@@ -231,7 +231,7 @@ class PresenceModel(AccountAssignmentModel):
 
 
 class AccountSpaceProfileModel(Base):
-    """An observed account name in a physical platform space."""
+    """An observed account in a physical platform space, with a local bot mark."""
 
     __tablename__ = "account_space_profiles"
     account_id: Mapped[str] = mapped_column(
@@ -243,6 +243,8 @@ class AccountSpaceProfileModel(Base):
     display_name: Mapped[str] = mapped_column(String(128), default="", server_default="")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    bot_marked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    bot_revision: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     __table_args__ = (Index("ix_account_space_profiles_space", "space_binding_id", "account_id"),)
 
 

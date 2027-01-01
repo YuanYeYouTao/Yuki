@@ -1,8 +1,8 @@
 ---
 name: groups
 kind: feature
-summary: 群管理，查已关闭的群和平台群列表，启用或停用一个群，给单个群改设置。
-keywords: 群, 启用群, 拉进群, 新群没反应, 禁言, 让她闭嘴, 关掉这个群, 开群, 群设置, 关闭的群, 找回群, 群号, 群目录, 群列表, 机器人加了哪些群, /ai on, /ai off, groups.startup_enabled
+summary: 群管理，查群、启停群、标记本群里的机器人，给单个群改设置。
+keywords: 群, 启用群, 拉进群, 新群没反应, 禁言, 让她闭嘴, 关掉这个群, 开群, 群设置, 关闭的群, 找回群, 群号, 群目录, 群列表, 机器人加了哪些群, 标记机器人, 机器人互回, 取消机器人标记, /ai on, /ai off, groups.startup_enabled
 ---
 ## 做什么
 
@@ -16,6 +16,16 @@ keywords: 群, 启用群, 拉进群, 新群没反应, 禁言, 让她闭嘴, 关�
 - 关闭：`/ai off`。
 
 不在群里时用 `/ai admin group <Space ID> enable|disable`。在群里的完整写法是 `/ai admin group current enable|disable`。
+
+## 避免跟群里的机器人互相回复
+
+超级管理员本人在群里用平台的 @ 功能同时提及她和目标成员，说“把我刚才 @ 的这位标成机器人，只在这个群生效”。也可以让她查标记或取消标记。每次都在这条消息里选中目标。只打出名字、引用别人的消息，或同时选了几个不同的成员，都不能确定唯一目标。
+
+她用 `yuki("group bot mark")` 标记，`yuki("group bot show")` 查询，`yuki("group bot unmark")` 取消。手动也可以在群里用 `/ai admin group bot mark`、`/ai admin group bot show`、`/ai admin group bot unmark` 并提及成员。也可以在命令末尾写明 `get_members` 返回的本群账号编号（Account ID）。注意区分账号编号、人物编号和平台账号。
+
+收到成功回执后，该账号在这个平台群里的新消息不再触发她。另一个群、私聊和同一个人的其他账号都不受影响。标记重启后还在。取消只清本群的手动标记，平台原生的机器人识别和部署时的忽略名单仍生效。
+
+标记也会挡住该账号的群命令。如果标了自己的账号，需用另一个有超级管理员资格的账号在原群取消。
 
 ## 私聊查群和恢复
 

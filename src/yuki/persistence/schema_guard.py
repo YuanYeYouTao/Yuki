@@ -226,7 +226,9 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     "account_assignments": frozenset(
         {"id", "account_id", "kind", "person_id", "status", "started_at", "ended_at"}
     ),
-    "account_space_profiles": frozenset({"account_id", "space_binding_id", "display_name"}),
+    "account_space_profiles": frozenset(
+        {"account_id", "space_binding_id", "display_name", "bot_marked", "bot_revision"}
+    ),
     "account_name_observations": frozenset(
         {"account_id", "assignment_id", "space_binding_id", "name"}
     ),

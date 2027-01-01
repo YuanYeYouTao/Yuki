@@ -34,7 +34,7 @@ from yuki.identity.canonical_repository import (
     external_id,
     find_identity_binding,
     find_presence,
-    find_space_binding,
+    ingress_space_binding,
 )
 from yuki.identity.db_models import (
     AccountAssignmentModel,
@@ -355,6 +355,15 @@ class CanonicalIngressResolver:
                 author_account_id=original.author_account_id,
                 author_assignment_id=conversation.identity_binding_id if conversation else None,
             )
+        binding = None
+        if overlay.scope_type is ScopeType.GROUP:
+            if overlay.group_id is None:
+                return _drop("missing_group_id", overlay)
+            binding = await ingress_space_binding(
+                session, overlay.group_id, overlay.sender.user_id, platform=presence.platform
+            )
+            if binding is None or binding.status != "active":
+                return _drop("no_space_binding", overlay)
         if presence.platform in LOCAL_CLIENT_PLATFORMS:
             conversation = (
                 await session.get(CanonicalConversationModel, overlay.conversation_id)
@@ -392,14 +401,7 @@ class CanonicalIngressResolver:
         space_id: str | None = None
         space_binding_id: str | None = None
         person_id: str | None = author_person_id
-        if overlay.scope_type is ScopeType.GROUP:
-            if overlay.group_id is None:
-                return _drop("missing_group_id", overlay)
-            binding = await find_space_binding(
-                session, external_id(overlay.group_id), platform=presence.platform
-            )
-            if binding is None or binding.status != "active":
-                return _drop("no_space_binding", overlay)
+        if binding is not None:
             if recovered is not None and (
                 binding.id,
                 binding.space_id,

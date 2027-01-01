@@ -128,6 +128,8 @@
   {"question": "怎么找回之前关闭的群", "page": "groups"},
   {"question": "我有群号怎么查群目录", "page": "groups"},
   {"question": "机器人加了哪些群", "page": "groups"},
+  {"question": "怎么标记机器人，别让两个机器人互回了", "page": "groups"},
+  {"question": "能在本群取消机器人标记吗", "page": "groups"},
   {"question": "可以查平台群列表吗", "page": "groups"},
   {"question": "让她在这个群闭嘴", "page": "groups"},
   {"question": "拉进群之后没反应", "page": "groups"},

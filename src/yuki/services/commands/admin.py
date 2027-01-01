@@ -25,6 +25,7 @@ from yuki.services.commands.catalog import (
     written,
 )
 from yuki.services.commands.confirmation import Confirmable
+from yuki.services.commands.group import GROUP_BOT_ACTIONS
 from yuki.services.commands.identity import STATE, IdentityAdminCommands
 from yuki.services.commands.lookup import Lookup, Source
 from yuki.services.commands.memory import MemoryCommands
@@ -32,7 +33,7 @@ from yuki.services.commands.models import ModelCommands
 from yuki.services.commands.operation import change_operation
 from yuki.services.commands.platforms import PlatformCommands
 from yuki.services.commands.plugins import PluginAdminCommands
-from yuki.services.commands.results import Caller, render_result
+from yuki.services.commands.results import Caller, changed, render_result
 from yuki.services.commands.work import WorkAdminCommands
 from yuki.services.config_commands import ConfigCommandHandler
 from yuki.services.profile_commands import ProfileCommandHandler
@@ -202,13 +203,45 @@ class AdminChatCommands:
                 return f"操作未完成：{exc.code}。{exc.message}"
             return f"操作未完成：{exc.message}"
 
+    async def _bot_mark(self, caller: Caller, marked: bool | None, argument: str) -> Any:
+        if caller.actor.space_id is None:
+            raise CommandRefused("group_chat_required", "请在要管理的群里操作。")
+        try:
+            result = await self.operations.group.bot_mark(
+                caller.person, caller.actor, argument, marked=marked
+            )
+        except ControlCommandError as exc:
+            if exc.problem.code == ProblemCode.BINDING_AMBIGUOUS:
+                raise UsageProblem(
+                    "请在本条消息中实际 @ 一位群成员，或指定本群的 Account ID。"
+                ) from exc
+            raise
+        result["scope"] = "仅本平台群的这个账号。取消只清手动标记，平台识别和全局设置独立生效。"
+        if marked is not None:
+            back = "mark" if result["before"] else "unmark"
+            result["change"] = changed(
+                "本群账号机器人标记",
+                result.pop("before"),
+                result["bot_marked"],
+                effective="对之后的本群消息生效" if result["changed"] else "标记未改变",
+                undo=(
+                    f"{caller.prefix}group bot {back} {result['account_id']}"
+                    if result["changed"]
+                    else "无需撤回"
+                ),
+            )
+        return result
+
     async def _group(self, caller: Caller, action: str, argument: str) -> Any:
         if action == "list":
             return await self.operations.group.directory(caller.person, argument)
         if action == "live":
             presence, _, query = argument.partition(" ")
             return await self.operations.platform.groups(caller.person, presence, query.strip())
-        if not argument or len(argument.split()) > 1:
+        if action in GROUP_BOT_ACTIONS:
+            marked, _ = GROUP_BOT_ACTIONS[action]
+            return await self._bot_mark(caller, marked, argument)
+        if action not in {"enable", "disable"} or not argument or len(argument.split()) > 1:
             raise UsageProblem()
         principal, actor = caller.person, caller.actor
         space = actor.space_id if argument.casefold() == "current" else argument

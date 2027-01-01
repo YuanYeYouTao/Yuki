@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Final, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager
@@ -20,13 +20,14 @@ from yuki.conversation.canonical_db_models import (
 from yuki.identity.db_models import (
     AccountAssignmentModel,
     AccountModel,
+    AccountSpaceProfileModel,
     CanonicalPersonModel,
     CanonicalSpaceModel,
     IdentityBindingModel,
     PresenceModel,
     SpaceBindingModel,
 )
-from yuki.identity.errors import CanonicalIdentityError
+from yuki.identity.errors import CanonicalIdentityError, IgnoredBotMessage
 from yuki.identity.person_identity import person_family_ids, same_person_id
 
 IDENTITY_PLATFORM: Final[str] = "qq"
@@ -211,6 +212,38 @@ async def find_space_binding(
             )
         ),
     )
+
+
+async def ingress_space_binding(
+    session: AsyncSession, group_id: str, sender_id: str, *, platform: str
+) -> SpaceBindingModel | None:
+    """Read the actual group and this account's local mark in the same lookup."""
+    account_id = select(AccountModel.id).where(
+        AccountModel.platform == platform,
+        AccountModel.external_account_id == external_id(sender_id),
+    )
+    profile = AccountSpaceProfileModel
+    result = await session.execute(
+        select(SpaceBindingModel, profile.bot_marked)
+        .outerjoin(
+            profile,
+            and_(
+                profile.space_binding_id == SpaceBindingModel.id,
+                profile.account_id == account_id.scalar_subquery(),
+            ),
+        )
+        .where(
+            SpaceBindingModel.platform == platform,
+            SpaceBindingModel.external_space_id == external_id(group_id),
+        )
+    )
+    row = result.tuples().one_or_none()
+    if row is None:
+        return None
+    binding, bot_marked = row
+    if bot_marked:
+        raise IgnoredBotMessage
+    return binding
 
 
 async def create_person_binding(
