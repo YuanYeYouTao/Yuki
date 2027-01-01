@@ -15,6 +15,7 @@
 
 ## 2026-12
 
+- [12-31 会话与长任务回放 · #1015 至 #1030](2026-12/trace-followup-plan.md) · [第一阶段收尾与回执](2026-12/phase1-runtime.md) · [私聊巡检与群聊补图](2026-12/phase1-inbox.md) · [委派失败原因](2026-12/phase1-delegation.md) · [部署切换与补收](2026-12/phase1-handover.md)
 - [12-30 运行设置与独立连接热更新 · #1012](2026-12/live-runtime-settings.md)
 
 - [12-30 多轮衔接与响应速度总验收 · #984、#985](2026-12/latency-acceptance.md)
