@@ -303,3 +303,124 @@ async def test_inflight_operation_preserved_at_cutover(database, tmp_path, monke
         assert trace["unknown"] and after["tool_calls"] == budget["tools"] == 1
     finally:
         await reopened.close()
+
+
+@pytest.mark.parametrize("edge", ["online", "replace"])
+async def test_recovery_overlap(database, tmp_path, trace, edge):
+    """An online edge must not strand an admitted turn or detach a retiring socket."""
+    from tests.support.social_identity_cases import Bot
+
+    from yuki.adapters.onebot.catchup import OneBotReconnectCatchup
+    from yuki.adapters.onebot.lifecycle import OneBotConnectionMonitor
+
+    def reply(_):
+        if len(provider.entered) == 1:
+            return "warm"
+        return scene._call("send", {"text": "received", "end_turn": True}, "reply")
+
+    provider = scene.ScriptedProvider(reply, pauses={2} if edge == "online" else set())
+    env, harness, _, settings = await scene._private_scene(database, tmp_path, provider)
+    await harness.processor.handle(scene._private(env, "prior", "warm"), MemorySender())
+    bot = env.bot
+    monitor = OneBotConnectionMonitor(env.registry)
+    monitor.on_connect(bot)
+    catchup = OneBotReconnectCatchup(
+        database=database,
+        settings=settings,
+        registry=env.registry,
+        monitor=monitor,
+        processor_provider=lambda: harness.processor,
+    )
+    now = int(time.time())
+    first = incoming(501, now - 2, "first")
+    second = incoming(502, now - 1, "next")
+    history = [first]
+    entered, cleaning = asyncio.Event(), asyncio.Event()
+    release = asyncio.Event()
+    original = bot.call_api
+
+    async def rpc(name, **kwargs):
+        if name == "get_friend_msg_history":
+            if edge == "online":
+                return list(history)
+            # Hold a real SQLite reader through asynchronous cleanup on retirement.
+            async with database.read_session() as reader:
+                await reader.scalar(select(ChatEventModel.id))
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await release.wait()
+            return []
+        if name == "get_group_msg_history":
+            return []
+        return await original(name, **kwargs)
+
+    bot.call_api = rpc
+    gate = asyncio.Event()
+    initial = catchup.schedule(bot, routes_settled=gate)
+    assert initial is not None
+    async with asyncio.timeout(20):
+        if edge == "online":
+            await provider.wait(2)
+            history.append(second)
+            updates = []
+            monitor.on_recovered = lambda handle: updates.append(catchup.schedule(handle))
+            monitor.record_bot_status(bot, online=False)
+            monitor.record_bot_status(bot, online=True)
+            monitor.record_heartbeat(bot, status={"online": True, "good": True})
+            async with database.read_session() as reader:
+                route = await reader.scalar(
+                    select(OrdinaryTurnAdmissionModel.route)
+                    .join(ChatEventModel, ChatEventModel.id == OrdinaryTurnAdmissionModel.event_id)
+                    .where(ChatEventModel.native_message_id == "501")
+                )
+            gate.set()
+            provider.release[2].set()
+            await asyncio.gather(initial, *updates, return_exceptions=True)
+            await catchup.close()
+            trace.update(
+                route=route,
+                status_events=len(updates),
+                cancelled=initial.cancelled(),
+                replies=len(scene._private_sends(env)),
+                observed=[
+                    scene._plain(request).splitlines()[-1] for request in provider.entered[1:]
+                ],
+            )
+            assert route == "ordinary" and len(updates) == 1
+            assert not initial.cancelled()
+            assert trace["replies"] == 2
+            assert len(provider.entered) == len(provider.requests) == 3
+            assert "next" in scene._plain(provider.entered[-1])
+            return
+
+        await entered.wait()
+        monitor.on_disconnect(bot)
+        env.registry.disconnect(bot)
+        catchup.cancel_for_presence(env.presence, bot=bot)
+        await cleaning.wait()
+        try:
+            newer = Bot(bot.self_id)
+            env.registry.connect(newer, provider_id="snowluma", presence_id=env.presence)
+            monitor.on_connect(newer)
+            later = catchup.schedule(newer)
+            assert later is not None
+            catchup.cancel_for_presence(env.presence, bot=bot)
+            await later
+
+            async def close():
+                await catchup.close()
+                trace["old_done_at_close"] = initial.done()
+
+            closing = asyncio.create_task(close())
+            async with database.read_session() as reader:
+                await reader.scalar(select(ChatEventModel.id))
+            trace.update(cancels=initial.cancelling(), closing_done=closing.done())
+        finally:
+            release.set()
+            await asyncio.gather(initial, return_exceptions=True)
+        await closing
+        assert trace["cancels"] == 1 and not trace["closing_done"]
+        assert trace["old_done_at_close"]
