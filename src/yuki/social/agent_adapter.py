@@ -67,10 +67,10 @@ async def invoke_social(  # noqa: C901, PLR0912
             raise SocialError(exc.category) from exc
         except ValidationError as exc:
             raise SocialError(validation_code(exc)) from exc
-    # Publishing stays bound to the granted target; everything else a private notification
-    # does goes through its recipient below.
+    # Both messages and gestures must carry the original publication into the dispatch claim.
+    publishing = name in {"send", "interact"}
     if runtime.origin is TurnOrigin.PLUGIN_BACKGROUND and (
-        name == "send" or (name == "find_contacts" and runtime.actor_context is None)
+        publishing or (name == "find_contacts" and runtime.actor_context is None)
     ):
         from yuki.conversation.canonical_db_models import CanonicalConversationModel
 
@@ -84,7 +84,7 @@ async def invoke_social(  # noqa: C901, PLR0912
             or runtime.tools_closed
             or not isinstance(event_id, int)
             or not conversation_id
-            or (runtime.space_id and (name != "send" or arguments.get("target") is not None))
+            or (runtime.space_id and (not publishing or arguments.get("target") is not None))
         ):
             raise SocialError("permission_denied")
         async with service.database.read_session() as session:

@@ -42,6 +42,7 @@ Failure cases, written before the change (2026-12-22):
 * A16 A subtask of SELF's own schedule loses the tools that read as an actor.
 * A17 What an observation reports to a notification round never runs.
 * A18 A notification round cannot send a file from the recipient's own device.
+* A19 A gesture loses its publication event or still reaches the group after revocation.
 
 Real plugin installation, approval, registry, Host context, grant, publication,
 background worker, wait, scheduler, SELF host, Main and SQLite. Only the model
@@ -726,6 +727,66 @@ async def test_self_schedule_acts_like_the_scene_it_was_made_in(room, scene):
         assert room.acted == [room.owner, room.owner]
     else:
         assert not source.get("actor_person_id") and room.acted == []
+
+
+@pytest.mark.parametrize("case", ["private", "group", "revoked"])
+async def test_notification_interaction_keeps_publication(room, case):
+    """A19: the grant covers this entry only and remains live up to the dispatch claim."""
+    to = "owner" if case == "private" else "group"
+    poke = {"action": "poke"}
+    if to == "group":
+        async with room.database.read_session() as reader:
+            poke["assignment_id"] = (await find_assignment(reader, "10001", platform="qq")).id
+    seen = {}
+    steps = [
+        ("options", "interact", {"action": "list"}),
+        ("touch", "interact", poke),
+    ]
+
+    def respond(request):
+        seen.update(_tool_results(request))
+        return _calls(steps.pop(0)) if steps else "完成"
+
+    revoked = False
+    original = room.env.bot.call_api
+
+    async def transport(name, **params):
+        nonlocal revoked
+        response = await original(name, **params)
+        if case == "revoked" and name == "get_group_member_info" and params["user_id"] == 10001:
+            revoked = await room.notifications.revoke_target(
+                plugin_id=PLUGIN, target=room.target(to)
+            )
+        return response
+
+    room.env.bot.call_api = transport
+    room.script = respond
+    await room.notify(to)
+    calls = [params for name, params in room.env.bot.calls if name == "send_poke"]
+    evidence = EVIDENCE[f"notification interaction {case}"] = {
+        "offered": "poke" in seen.get("options", {}).get("actions", {}),
+        "revoked": revoked,
+        "work": (await room.one("plugin_background"))["state"],
+        "calls": len(calls),
+    }
+    assert evidence["offered"]
+    if case == "revoked":
+        # The revoked publication cannot buy another request to read a tool result.
+        assert revoked and not calls and evidence["work"] == "failed"
+        return
+    assert seen["touch"]["status"] == "succeeded"
+    assert calls == [{"user_id": 10001, **({"group_id": 20001} if to == "group" else {})}]
+    async with room.database.read_session() as reader:
+        event = await reader.get(ChatEventModel, seen["touch"]["event_id"])
+        original_event = await reader.get(ChatEventModel, event.caused_by_event_id)
+        evidence.update(event=event.id, source=original_event.id)
+        assert original_event.source_plugin_id == PLUGIN
+        assert event.origin == "plugin_background" and original_event.event_kind == "external_event"
+        assert (
+            event.canonical_conversation_id
+            == original_event.canonical_conversation_id
+            == room.conversations[to]
+        )
 
 
 @pytest.mark.parametrize("change", ["demoted", "disabled", "moved", "revoked"])
