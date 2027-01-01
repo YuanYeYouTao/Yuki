@@ -157,7 +157,19 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
             )
         )
         proposed = ACCEPTED_ENDINGS.get(str(action)) if action is not None else None
-        if proposed is not None:
+        resume_batch = False
+        if proposed == "completed":
+            if control.session is not None and control.session.interrupted_batch:
+                # Pairing failed after a known refusal. The obsolete finish
+                # cannot override the actual failure (including permanent ones).
+                proposed = None
+            elif reason is ExitReason.RETRY:
+                # A finish may precede other calls in its paid response.
+                phase = await session.scalar(
+                    select(journal.c.phase).where(journal.c.work_id == identity)
+                )
+                resume_batch = phase == "response"
+        if proposed is not None and not resume_batch:
             state, reason, not_before = proposed, ACCEPTED_REASONS[proposed], 0
         values = dict(
             activation_id=control.lease.owner,
@@ -185,6 +197,7 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
                 include_staged=not isinstance(exc, JournalUnavailable)
                 or exc.dispatched_input_ids is not None,
                 recovery_detail=values,
+                resume_batch=resume_batch,
                 exit_reason=reason.value,
             )
         except WorkConflict:

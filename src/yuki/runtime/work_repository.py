@@ -932,6 +932,7 @@ class WorkRepository:
         exit_reason: str | None = None,
         recovery_detail: dict[str, Any] | None = None,
         include_staged: bool = True,
+        resume_batch: bool = False,
     ) -> dict[str, Any]:
         """The activation's state writer, shared by normal settlement and failure recovery.
 
@@ -953,7 +954,7 @@ class WorkRepository:
                 )
                 or "{}"
             )
-            if state != "running"
+            if state != "running" and not resume_batch
             else {}
         )
         if decision.get("seen"):
@@ -1041,6 +1042,7 @@ class WorkRepository:
         if (
             values["state"] != "running"
             and not draining
+            and not resume_batch
             # Preparation can finish just before settlement. In either order
             # the next activation reads the input before revising an active wait.
             and "work_input_preparing" not in (reason, values["reason"])

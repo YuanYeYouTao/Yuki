@@ -80,6 +80,7 @@ class WorkSession:
         self.source_revision = 0
         self.source_guard: WorkSourceGuard | None = None
         self.pending: list[dict[str, Any]] = []
+        self.interrupted_batch = False
         self.pending_fragment_event_id: int | None = None
         # Only this response's exact reuse links live in its pending checkpoint.
         self.pending_readonly_keys: dict[str, str] = {}
@@ -281,6 +282,7 @@ class WorkSession:
                         "replay_forbidden": True,
                     }
                 )
+            await self._settle_interruption()
             initial.append(
                 ChatMessage(
                     role="user",
@@ -1140,6 +1142,15 @@ class WorkSession:
             raise JournalUnavailable("work_readonly_reuse_corrupt")
         return key
 
+    async def _settle_interruption(self) -> None:
+        """Pairing and source-change audits both settle the original response."""
+        if not self.interrupted_batch:
+            return
+        if self.control.accepted_ending() == "completed":
+            await self.control.retire_accepted()
+        self.progress["interrupted_dispatch"] = True
+        self.interrupted_batch = False
+
     async def save(
         self,
         phase: str,
@@ -1154,12 +1165,10 @@ class WorkSession:
         ``work_id`` names a Work that ``publication`` admits in the same writer.
         """
         candidate = self.dispatch_boundary if phase == "dispatched" else None
-        if (
-            phase == "paired"
-            and "interrupted_dispatch" in self.progress
-            and self.control.accepted is not None
-        ):
-            self.progress.pop("interrupted_dispatch")
+        if phase == "paired":
+            await self._settle_interruption()
+            if "interrupted_dispatch" in self.progress and self.control.accepted is not None:
+                self.progress.pop("interrupted_dispatch")
         if candidate is not None:
             candidate.stage()
 

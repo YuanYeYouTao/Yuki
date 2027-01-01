@@ -134,6 +134,11 @@ _EffectResult = TypeVar("_EffectResult")
 _ARTIFACT_PROVIDER_ID = "artifacts"
 
 
+def _private_schedule(origin: str | None, scope: ScopeType) -> bool:
+    """A private occurrence receives new requests through explicit Work inputs."""
+    return origin == TurnOrigin.SCHEDULED_AUTOMATION and scope is ScopeType.PRIVATE
+
+
 class OutboundSender(Protocol):
     """Adapter-provided sender used by the business layer."""
 
@@ -649,9 +654,15 @@ class ChatService:
             return matched
         from yuki.identity.person_identity import same_person_id
 
-        # What they say while SELF is busy is their own request, so it opens their own round.
+        # Replies and wait matches were handled above. Sharing a principal
+        # with a private schedule does not assign it the person's next request.
         actor = control.source.actor_person_id
-        if not inbound.person_id or not actor or control.source.principal_kind == "self":
+        if (
+            not inbound.person_id
+            or not actor
+            or control.source.principal_kind == "self"
+            or _private_schedule(control.source.origin, inbound.scope_type)
+        ):
             return matched
         async with self._ledger._database.read_session() as session:
             if not await same_person_id(session, actor, inbound.person_id):
@@ -1445,7 +1456,13 @@ class ChatService:
                 read_scope=identity,
                 memory_session=memory_session,
                 visible_event_ids=composition.visible_event_ids,
-                observation_boundary=composition.observation_boundary,
+                # Keep the activation's public history. A queued private
+                # request belongs to its own turn, not the schedule's tool loop.
+                observation_boundary=(
+                    None
+                    if _private_schedule(source_runtime.origin, identity.scope_type)
+                    else composition.observation_boundary
+                ),
                 public_compaction=composition.public_compaction,
                 selection_query=content,
                 preparation_model_requests=composition.preparation_model_requests,
