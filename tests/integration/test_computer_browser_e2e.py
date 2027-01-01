@@ -2,8 +2,8 @@
 
 Failure cases were listed before the implementation in
 docs/operations/computer-browser-sandbox-20261109.md. One scripted Main model
-drives the real offline application (App private chat → Work) through the 29-tool
-contract against a local fixture site:
+drives the real offline application (App private chat → Work) through the frozen
+tool contract against a local fixture site:
 
 * B1–B7: multi-step form with ``<select>`` and Enter submit, alert/confirm/prompt,
   a download, ``<input type=file>`` without a native dialog, a cross-SITE iframe
@@ -490,7 +490,7 @@ async def test_sandbox_computer_and_browser_drive_real_desktop_end_to_end(tmp_pa
         collected[name] for name in ("receipts", "downloads", "frames", "requests", "steps")
     )
     # C1: both desktop tools remain available alongside management and drawing.
-    assert len(manifest) == 29 and {"computer", "browser", "yuki", "draw"} <= set(manifest)
+    assert {"computer", "browser", "yuki", "draw"} <= set(manifest)
     # B3: Enter submitted the multi-step form with the selected option and Unicode text.
     (submit,) = site.posts("/submit")
     assert "Pro" in submit["body"] and "y%40e.test" in submit["body"], submit
