@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="204" viewBox="0 0 840 204" role="img" aria-labelledby="title desc">
+  <title id="title">One QQ conversation with Yuki, 225 coding sessions</title>
+  <desc id="desc">Over seven days Yuki worked with 86 Codex sessions and 139 Antigravity sessions.</desc>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".45">
+      <stop stop-color="#edf7ff"/><stop offset=".6" stop-color="#eef0ff"/><stop offset="1" stop-color="#f2eefe"/>
+    </linearGradient>
+    <linearGradient id="ink" x2="1" y2="1">
+      <stop stop-color="#3266da"/><stop offset="1" stop-color="#6652c8"/>
+    </linearGradient>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.15" fill="#b2bde6"/>
+    </pattern>
+  </defs>
+  <rect width="840" height="204" rx="18" fill="url(#paper)"/>
+  <rect width="840" height="204" rx="18" fill="url(#dots)" opacity=".48"/>
+  <g fill="none" stroke-width="3">
+    <path d="M156 102H310" stroke="#5990e7"/>
+    <path d="M420 102C488 102 473 55 555 55" stroke="#5988d8"/>
+    <path d="M420 102C488 102 473 149 555 149" stroke="#9275d2"/>
+  </g>
+  <g stroke="white" stroke-width="3">
+    <circle cx="229" cy="102" r="7" fill="#4384e7"/>
+    <circle cx="505" cy="64" r="7" fill="#5184dc"/>
+    <circle cx="473" cy="121" r="7" fill="#8665ce"/>
+  </g>
+  <g fill="white" stroke="#c2d1f4" stroke-width="1.5">
+    <rect x="32" y="68" width="144" height="68" rx="34"/>
+    <rect x="540" y="21" width="268" height="68" rx="17"/>
+    <rect x="540" y="115" width="268" height="68" rx="17"/>
+  </g>
+  <path d="M73 86c-11 0-20 7-20 16 0 5 3 9 7 12l-2 8 11-5h4c11 0 20-7 20-15S84 86 73 86Z" fill="#3779db"/>
+  <g fill="white">
+    <circle cx="65" cy="102" r="2.4"/><circle cx="73" cy="102" r="2.4"/><circle cx="81" cy="102" r="2.4"/>
+  </g>
+  <rect x="272" y="53" width="166" height="98" rx="31" fill="#aac0fd" opacity=".44"/>
+  <rect x="277" y="58" width="156" height="88" rx="26" fill="url(#ink)"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="29" font-weight="bold" fill="#203054">
+    <text x="108" y="112">QQ</text>
+    <text x="355" y="116" text-anchor="middle" font-size="42" fill="white">Yuki</text>
+    <text x="560" y="65">Codex</text>
+    <text x="560" y="159">Antigravity</text>
+    <g text-anchor="end">
+      <text x="787" y="65" fill="#275ac0">86</text>
+      <text x="787" y="159" fill="#6a42b9">139</text>
+    </g>
+  </g>
+</svg>
