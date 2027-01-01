@@ -97,26 +97,43 @@ def _stamp(entry: Entry) -> float:
     return entry.created_at.replace(tzinfo=UTC).timestamp()
 
 
-def _retry_hint(hop: dict[str, Any]) -> str:
-    delay = hop.get("retry_after_seconds")
-    return f"，服务商建议 {delay:g} 秒后重试" if delay is not None else ""
+# ModelExecutor records these checks without dispatching to the profile.
+_SKIPPED = {
+    "skipped_capability": "能力不符，跳过",
+    "skipped_capacity": "容量不足，跳过",
+    "skipped_usage_limit": "达到用量上限，跳过",
+}
 
 
 def _hop(hop: dict[str, Any]) -> str:
-    category = hop.get("error_category") or hop.get("category", hop["outcome"])
-    return f"{hop['profile_id']} {category_words(category)}{_retry_hint(hop)}"
+    # A legacy HTTP status alone cannot distinguish quota from throttling.
+    category = hop.get("category")
+    reason = _SKIPPED.get(hop["outcome"], category or hop["outcome"])
+    if error := hop.get("error_category"):
+        reason = category_words(error)
+        if category and category != error:
+            reason += f"（{category}）"
+    if hop.get("physical") == 0:
+        reason += "，未派发"
+    delay = hop.get("retry_after_seconds")
+    if delay is not None:
+        reason += f"，服务商建议 {delay:g} 秒后重试"
+    return f"{hop['profile_id']} {reason}"
 
 
 def _model(info: dict[str, Any]) -> str:
-    model = f"请求模型 {info.get('profile_id', '未知')}（{info.get('model', '未知')}）"
     hops = info.get("route_hops", [])
+    error = info.get("error_category")
+    # The selected profile can change before a request is dispatched or a hop recorded.
+    if hops and hops[-1]["outcome"] != "success":
+        result = f"（{category_words(error)}）" if error else ""
+        return f"模型路由{result} " + " → ".join(_hop(hop) for hop in hops)
+    model = f"请求模型 {info.get('profile_id', '未知')}（{info.get('model', '未知')}）"
     if len(hops) > 1:
         previous = " → ".join(_hop(hop) for hop in hops[:-1])
         model += f"（备用，之前 {previous}）"
-    if error := info.get("error_category"):
+    if error:
         model += " " + category_words(error)
-        if hops:
-            model += _retry_hint(hops[-1])
     return model
 
 

@@ -575,6 +575,7 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
             assert all("reply_hint" not in _text(body) for body in wire[1:])
             assert sessions[3] == f"yuki:{scope.id}:g{scope.generation}:work:{child_id}"
             assert wire[3]["tools"] == wire[0]["tools"]
+            full = {tool.name: tool for tool in await app.main_agent_contract.definitions()}
             guidance_checks = []
             for body in wire:
                 declared = {
@@ -582,19 +583,14 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
                     for group in body["tools"]
                     for item in group.get("functionDeclarations", [])
                 }
-                wait_items = declared["wait"]["parametersJsonSchema"]["properties"]["for"]
                 system_text = "\n".join(
                     part.get("text", "") for part in body["systemInstruction"]["parts"]
                 )
                 guidance_checks.append(
                     {
                         "child_id_guidance": "id" in declared["start_subtask"]["description"],
-                        "wait_signals": sorted(
-                            key
-                            for item in wait_items["items"]["oneOf"]
-                            for key in item["properties"]
-                        )
-                        == ["at", "message", "plugin_event", "question_event_id", "run", "seconds"],
+                        "wait_signals": declared["wait"]["parametersJsonSchema"]
+                        == full["wait"].parameters,
                         "original_goal_and_delivery_guidance": all(
                             text in system_text for text in ("原目标", "交付")
                         ),
@@ -622,7 +618,6 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
                 code_program_executed=False,
             )
             assert all(all(checks.values()) for checks in guidance_checks), guidance_checks
-            full = {tool.name: tool for tool in await app.main_agent_contract.definitions()}
             assert SANDBOX_TOOLS | WORKSPACE_TOOLS <= full.keys()
             assert {
                 "manage_schedule",

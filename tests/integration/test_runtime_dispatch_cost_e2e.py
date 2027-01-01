@@ -43,6 +43,7 @@ from tests.integration import test_execution_continuity_e2e as scene
 from yuki.domain.messages import ChatMessage
 from yuki.execution_trace.recorder import TraceRecorder
 from yuki.llm import chatgpt_plan
+from yuki.llm.base import LLMInvalidResponseError, LLMUnavailableError
 from yuki.persistence.diagnostic_writer import DiagnosticWriter
 from yuki.runtime.protocol_schema import objects
 from yuki.runtime.protocol_store import ProtocolStore
@@ -139,11 +140,11 @@ class Sample:
             self.mark("http_received")
             return result
 
-        def decoded(content):
+        def decoded(*args, **kwargs):
             started = time.perf_counter()
             try:
                 self.counts["stream_passes"] += 1
-                yield from stream(content)
+                yield from stream(*args, **kwargs)
             finally:
                 self.counts["stream_us"] += round((time.perf_counter() - started) * 1e6)
 
@@ -253,7 +254,7 @@ async def test_first_http_dispatch(database, tmp_path, monkeypatch, turn, diagno
             requests=len(server.bodies), roots=len(roots), private_sends=sends, events=sample.events
         ),
     )
-    assert len(server.bodies) == 2 * len(answers)
+    assert sample.counts["stream_passes"] == len(server.bodies) == 2 * len(answers)
     assert len(roots) == (2 if turn in ("work", "group") else 0)
     assert all(root["state"] == "completed" for root in roots)
     if turn != "group":
@@ -334,11 +335,13 @@ async def test_terminal_does_not_hide_suffix(database, monkeypatch, tmp_path, su
             error=type(error).__name__ if error else None,
         ),
     )
-    assert len(server.bodies) == 1
+    assert sample.counts["stream_passes"] == len(server.bodies) == 1
     if suffix == "success":
+        assert error is None
         assert response.content == "last" and response.completion_tokens == 10
     else:
-        assert error and response is None
+        expected = LLMInvalidResponseError if suffix == "malformed" else LLMUnavailableError
+        assert isinstance(error, expected) and response is None
 
 
 async def test_real_writer_waits(database, monkeypatch):
