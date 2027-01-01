@@ -23,7 +23,7 @@ from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.canonical_repository import (
     find_identity_binding,
-    find_space_binding,
+    ingress_space_binding,
     new_identity_id,
 )
 from yuki.identity.db_models import (
@@ -78,13 +78,15 @@ class GroupRecoveryService:
                 raise RouteSendError("none")
             platform = presence.platform
             await self._require_actor(session, principal_id, audit, platform=platform)
+            binding = await ingress_space_binding(
+                session, target.storage_group_id, audit.user_id, platform=platform
+            )
             if await self._request_replayed(
                 session, context, presence_id, audit, event_type, platform=platform
             ):
                 return False
             if await self._replayed(session, principal_id, payload_hash):
                 return False
-            binding = await find_space_binding(session, target.storage_group_id, platform=platform)
             if registering:
                 if binding is not None:
                     raise RouteSendError("conflict")
@@ -111,6 +113,9 @@ class GroupRecoveryService:
         preserve_send = not registering and await self._router.space_send_pin_healthy(space_id)
         async with self._database.immediate_session() as session:
             await self._require_actor(session, principal_id, audit, platform=platform)
+            binding = await ingress_space_binding(
+                session, target.storage_group_id, audit.user_id, platform=platform
+            )
             if await self._request_replayed(
                 session, context, presence_id, audit, event_type, platform=platform
             ):
@@ -118,10 +123,7 @@ class GroupRecoveryService:
             if await self._replayed(session, principal_id, payload_hash):
                 return False
             if registering:
-                if (
-                    await find_space_binding(session, target.storage_group_id, platform=platform)
-                    is not None
-                ):
+                if binding is not None:
                     raise RouteSendError("conflict")
             else:
                 if before != await self._state(session, space_id, binding_id):

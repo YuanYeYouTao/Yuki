@@ -41,6 +41,7 @@ from yuki.services.commands.family import (
     UsageProblem,
     Who,
 )
+from yuki.services.commands.group import GROUP_BOT_ACTIONS
 from yuki.services.commands.ops_catalog import OPS_FAMILIES
 from yuki.services.commands.personal_catalog import PERSONAL_FAMILIES
 from yuki.services.commands.skill_catalog import SKILL
@@ -405,7 +406,7 @@ WORK = Family(
 
 GROUP = Family(
     "group",
-    "群：查已登记群、平台群列表，启用或停用",
+    "群：查已登记群、平台群列表，启停群，管理本群账号的机器人标记",
     (
         Command(
             "list",
@@ -424,6 +425,21 @@ GROUP = Family(
             "省略参数列出各账号及 Presence ID。指定一个账号后才向平台查询。"
             "查到的群不会自动登记或启用。",
             private=True,
+        ),
+        *(
+            Command(
+                action,
+                summary,
+                "[Account ID]",
+                details=(
+                    "只在当前平台群内操作。省略编号时取本人这条消息实际 @ 的唯一成员，"
+                    "不计对助手本身和全体的提及。也可指定 get_members 返回的本群 account_id。"
+                    "取消只清本群手动标记，平台识别和全局设置仍然有效。"
+                ),
+                changes=marked is not None,
+                message_only=True,
+            )
+            for action, (marked, summary) in GROUP_BOT_ACTIONS.items()
         ),
         Command(
             "enable",
@@ -445,7 +461,8 @@ GROUP = Family(
             target_first=True,
         ),
     ),
-    ("群聊", "关群", "开群"),
+    ("群聊", "关群", "开群", "机器人标记"),
+    (("bot", "、".join(f"group {name}" for name in GROUP_BOT_ACTIONS)),),
 )
 
 PERSON = Family(
@@ -954,10 +971,8 @@ def parse(line: str) -> Parsed:
         command = owner.command(" ".join(parts[:size]).casefold()) if len(parts) >= size else None
         if command is not None and not command.target_first:
             # Cut the matched words off the original text; the argument keeps its spacing.
-            argument = rest
-            for _ in range(size):
-                argument = argument.partition(" ")[2].lstrip()
-            return Parsed(owner, command, argument)
+            fields = rest.split(maxsplit=size)
+            return Parsed(owner, command, fields[size] if len(fields) > size else "")
     # The original short form "operation <id>" is printed on existing receipts.
     if (len(owner.commands) == 1 or owner is OPERATION) and rest:
         return Parsed(owner, owner.commands[0], rest)

@@ -32,7 +32,7 @@ from yuki.identity.db_models import (
     IdentityBindingModel,
     SpaceBindingModel,
 )
-from yuki.identity.errors import CanonicalIdentityError
+from yuki.identity.errors import CanonicalIdentityError, IgnoredBotMessage
 from yuki.identity.ownership_interval import assignments_at
 from yuki.identity.person_identity import (
     current_person_id,
@@ -250,6 +250,10 @@ async def prepare_message_account_observations(  # noqa: C901, PLR0912
             if space_binding_id
             else {}
         )
+        # A mark may have committed after pre-admission while this input waited to write.
+        sender_profile = profiles.get(sender_account.id)
+        if sender_profile is not None and sender_profile.bot_marked:
+            raise IgnoredBotMessage
         observations = {
             (row.account_id, row.assignment_id, row.space_binding_id, row.name): row
             for row in (

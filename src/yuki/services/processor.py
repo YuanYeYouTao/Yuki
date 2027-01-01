@@ -59,7 +59,7 @@ from yuki.gateway.media import PlatformMediaGateway
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
 from yuki.identity.db_models import CanonicalSpaceModel
-from yuki.identity.errors import CanonicalIdentityError
+from yuki.identity.errors import CanonicalIdentityError, IgnoredBotMessage
 from yuki.identity.ingress import CanonicalIngressResolver, IngressPreAdmit
 from yuki.identity.readers import canonical_group_policy, canonical_private_policy
 from yuki.llm.base import LLMConfigurationError, LLMEmptyResponseError, LLMError
@@ -589,7 +589,10 @@ class MessageProcessor:
                 if not message.is_self_message
                 else nullcontext()
             ):
-                return await self._handle_input(message, sender, on_committed=on_committed)
+                try:
+                    return await self._handle_input(message, sender, on_committed=on_committed)
+                except IgnoredBotMessage:
+                    return ProcessResult(False, reason="bot_message")
 
     async def _handle_input(
         self,

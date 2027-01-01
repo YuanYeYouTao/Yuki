@@ -11,9 +11,9 @@ from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import InboundMessage
 from yuki.gateway.models import ConnectionSnapshot
 from yuki.gateway.registry import GatewayConnectionRegistry, RegistryClosed
-from yuki.identity.canonical_repository import find_presence
+from yuki.identity.canonical_repository import find_presence, ingress_space_binding
 from yuki.identity.db_models import PresenceModel
-from yuki.identity.errors import CanonicalIdentityError
+from yuki.identity.errors import CanonicalIdentityError, IgnoredBotMessage
 from yuki.persistence.database import write_failure_committed
 from yuki.services.policies import message_command_text
 
@@ -60,11 +60,12 @@ class ClientLinkCommands:
             raise ClientError("unauthenticated")
 
     async def execute(self, bot: object, message: InboundMessage) -> str:  # noqa: C901, PLR0912
-        if message.scope_type is not ScopeType.PRIVATE:
-            return "请在私聊中使用 /ai link。"
+        group = message.scope_type is ScopeType.GROUP
+        if group and (message.is_self_message or message.sender.is_bot):
+            raise IgnoredBotMessage
         parts = message_command_text(message).strip().split(maxsplit=2)
         code = parts[2].strip() if len(parts) == 3 else ""
-        if len(code.split()) > 1:
+        if not group and len(code.split()) > 1:
             return "用法：/ai link，或 /ai link <绑定码>。"
         request_id = str(uuid4())
         try:
@@ -84,6 +85,14 @@ class ClientLinkCommands:
                         )
                     snapshot = self.registry.resolve_by_handle(bot).snapshot
                     await self._require_proof(reader, snapshot, bot, message)
+                    if group:
+                        await ingress_space_binding(
+                            reader,
+                            message.group_id or "",
+                            message.sender.user_id,
+                            platform=snapshot.platform,
+                        )
+                        return "请在私聊中使用 /ai link。"
                     if code:
                         prepared_claim = await self.identities.prepare_account_claim(
                             code,

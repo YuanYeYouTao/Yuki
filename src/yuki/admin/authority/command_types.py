@@ -48,6 +48,7 @@ class CommandOperation(StrEnum):
     MODEL_ROUTE = "control.model.route"
     MODEL_PROFILE = "control.model.profile"
     GROUP_MUTATE = "control.group.mutate"
+    GROUP_BOT_MUTATE = "control.group.bot"
     EMOJI_MUTATE = "control.emoji.mutate"
     WORK_MUTATE = "control.work.mutate"
     DREAM_OPERATION = "control.operation.dream"
@@ -172,6 +173,10 @@ def project_replayed_result(  # noqa: C901, PLR0912
     if operation == CommandOperation.PERSON_DISABLE:
         state = _object(raw_state, {"enabled", "revision"})
         if type(state["enabled"]) is not bool or _person(resource_id) != semantic_target_id:
+            raise _error()
+    elif operation == CommandOperation.GROUP_BOT_MUTATE:
+        state = _object(raw_state, {"resource", "revision", "changed", "change"})
+        if state["resource"] != resource_id or resource_id != semantic_target_id:
             raise _error()
     elif (operation == CommandOperation.MODEL_TEST and "profiles" in material) or (
         operation == CommandOperation.PLUGIN_MUTATE
@@ -343,6 +348,7 @@ def failure_audit_target_type(operation: str) -> str:
         CommandOperation.MODEL_ROUTE: "model",
         CommandOperation.MODEL_PROFILE: "model",
         CommandOperation.GROUP_MUTATE: "group",
+        CommandOperation.GROUP_BOT_MUTATE: "group",
         CommandOperation.EMOJI_MUTATE: "emoji",
         CommandOperation.WORK_MUTATE: "work",
         CommandOperation.DREAM_OPERATION: "operation",

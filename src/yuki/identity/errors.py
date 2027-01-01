@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 
+class IgnoredBotMessage(Exception):
+    """Stop a bot input before recording it or replying to a native command."""
+
+
 class CanonicalIdentityError(Exception):
     """A canonical identity invariant failed closed."""
 

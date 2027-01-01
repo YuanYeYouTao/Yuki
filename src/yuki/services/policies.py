@@ -10,7 +10,7 @@ from enum import StrEnum
 from yuki.config import Settings
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import InboundMessage
-from yuki.services.commands.group import GROUP_SWITCH
+from yuki.services.commands.group import GROUP_SWITCH, group_bot_argument
 from yuki.services.commands.ops_catalog import SESSION
 
 
@@ -117,7 +117,12 @@ def parse_message_command(
 ) -> tuple[CommandName | None, str, bool]:
     """Read a command after leading native Bot mentions, retaining the original message."""
 
-    return parse_command(message_command_text(message, ai_prefix), ai_prefix)
+    command, argument, triggered = parse_command(
+        message_command_text(message, ai_prefix), ai_prefix
+    )
+    if command is CommandName.ADMIN and message.mentions:
+        argument = group_bot_argument(message, argument)
+    return command, argument, triggered
 
 
 def replies_to_bot(
