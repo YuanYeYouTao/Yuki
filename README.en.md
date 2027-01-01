@@ -265,6 +265,7 @@ A few jobs are running and the group chat is flying. Who wants to pay full price
 Yuki puts shared history first so the model can reuse cached input, then adds the latest updates for each job.
 
 - **Day to day**　In December 2026, over 93% of input tokens on my Yuki were cache hits on both DeepSeek Flash and GPT-6.3 Astra.
+- **Gemini**　Across 37 calls in the first hour after switching to Gemini 4 Helium, **91.34%** of input tokens were confirmed cache hits.
 - **In a replay**　We switched between small talk and two tasks on DeepSeek. Across 22 wake-ups, the estimated input cost of the first requests fell [36.44%](docs/history/experiments/work-fork-2026-12-17/deepseek/README.md) compared with the previous version.
 
 <details>
@@ -272,7 +273,16 @@ Yuki puts shared history first so the model can reuse cached input, then adds th
 
 Yuki supports Chat Completions, Responses, Claude Messages and Gemini. You can also use [a ChatGPT plan](docs/architecture/model-providers.md) for the main conversation. Choose search and page-reading services independently while keeping your chat model.
 
-In December 2026, reported cached tokens as a share of total input were 93.88% for DeepSeek Flash and 93.01% for GPT-6.3 Astra. Your bill also depends on model pricing and how much output you generate.
+The table divides reported cache reads by all recorded input tokens, including input from calls that didn't report cache reads.
+
+| Model | Sample period (UTC+8) | Confirmed cache hits |
+| --- | --- | ---: |
+| DeepSeek Flash | December 2026 | 93.88% |
+| GPT-6.3 Astra | December 2026 | 93.01% |
+| Gemini 4 Neon and Hydrogen | December 2026 | 74.96% |
+| Gemini 4 Helium | Jan 2, 2027 · first hour after switching | **91.34%** |
+
+Of the 37 Helium calls, 30 reported cache reads. Across those 30 calls, **97.40%** of input tokens were cache hits. The Helium sample is small, and the models and conversations differed between the two periods. Your bill also depends on model pricing and how much output you generate.
 
 Yuki can run independent reads in parallel, save long tasks incrementally and reuse model connections. In a replay with 16 people online, unrelated wake-ups triggered by one private chat fell from 1,050 to zero. [Performance measurements](docs/releases/v4.2.2.en.md#performance-improvements)
 
