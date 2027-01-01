@@ -7,7 +7,8 @@ import base64
 import contextlib
 import logging
 import shutil
-from typing import Any, cast
+from io import BytesIO
+from typing import Any, BinaryIO, cast
 
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
 from nonebot.adapters.onebot.v11.event import PokeNotifyEvent
@@ -16,20 +17,23 @@ from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.media import OneBotMediaAdapter, OneBotMediaHandle
 from yuki.adapters.onebot.message_id import parse_message_id
 from yuki.domain.messages import AttachmentKind, OutboundMessage, OutboundSendReceipt
+from yuki.media.io import media_io
 
 logger = logging.getLogger(__name__)
 
 
-async def image_file(content: bytes) -> str:
-    """One Base64 stream. Yield between complete triples without copying the input."""
-    source = memoryview(content)
+def _encode_image(source: BinaryIO) -> str:
+    """One Base64 string, with padding only at the end of the final block."""
     size = 3 * shutil.COPY_BUFSIZE  # type: ignore[attr-defined]
     parts = ["base64://"]
-    for offset in range(0, len(source), size):
-        if offset:
-            await asyncio.sleep(0)
-        parts.append(base64.b64encode(source[offset : offset + size]).decode("ascii"))
+    while chunk := source.read(size):
+        parts.append(base64.b64encode(chunk).decode("ascii"))
     return "".join(parts)
+
+
+async def image_file(content: bytes | BinaryIO) -> str:
+    source = BytesIO(content) if isinstance(content, bytes) else content
+    return await media_io(_encode_image, source)
 
 
 class OneBotSendError(RuntimeError):

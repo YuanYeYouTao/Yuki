@@ -10,6 +10,7 @@ Failure cases for checkpoints paid for before 0182, whose output may still hold
 """
 
 import json
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
@@ -175,3 +176,46 @@ async def test_checkpoint_with_retired_proposals_finishes_with_its_episodes(
     assert await repository.completed_result(batch.run_id) == (1, 1)
     async with database.read_session() as reader:
         assert await reader.scalar(select(func.count(MemoryFactModel.id))) == 1
+
+
+@pytest.fixture
+def reflection_report():
+    folder = Path("test-results/phase1-reflection")
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "recovered.json"
+
+
+async def test_reflection_repair_only_logs_schema_paths_and_resumes_original_batch(
+    database, caplog, reflection_report
+):
+    """A malformed passage can leak its value or leave only 'redacted' in diagnostics.
+
+    Neither attempt may write a bad checkpoint, skip the batch or change its evidence.
+    A private field name and value exercise both input and unexpected-key redaction.
+    """
+    from yuki.model_runtime.structured import StructuredTaskError
+
+    private = "private-proposal-not-for-logs"
+    bad = episode()
+    bad["passages"][0]["content"] = {private: private}
+    bad["importance"] = private
+    output = {"episodes": [bad]}
+    reflection, _, repository, provider, batch, _ = await reflection_case(database, output)
+    with pytest.raises(StructuredTaskError) as failed:
+        await reflection.reflect(batch)
+    assert failed.value.attempts == len(provider.requests) == 2
+    assert await repository.load_checkpoint(batch.run_id) is None
+    assert not await results(database, batch.run_id)
+    assert private not in caplog.text
+    records = [r.getMessage() for r in caplog.records if "structured_task_validation_" in r.msg]
+    assert len(records) == 2
+    for line in records:
+        assert "episodes.0.passages.0.content:string_type" in line
+        assert "episodes.0.importance:int_parsing" in line
+    output["episodes"] = [episode()]
+    assert await reflection.reflect(batch) == (1, 1)
+    final = await results(database, batch.run_id)
+    assert len(final) == 1
+    reflection_report.write_text(
+        json.dumps({"diagnostics": records, "run": batch.run_id, "results": len(final)})
+    )

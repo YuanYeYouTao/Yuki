@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
 from yuki.persistence.models import ChatEventModel
+from yuki.social.db_models import SocialOperationModel
 from yuki.social.models import SocialTarget
 
 
@@ -16,6 +17,7 @@ async def content_sources_retained(
     target: SocialTarget,
     event_ids: tuple[int | None, ...],
     person_id: str | None = None,
+    plan_id: str | None = None,
 ) -> bool:
     """Keep the confirmed receipt even when privacy no longer permits its body."""
     target_model = CanonicalPersonModel if target.kind == "person" else CanonicalSpaceModel
@@ -25,6 +27,15 @@ async def content_sources_retained(
         .exists(),
         select(target_model.id).where(target_model.id == str(target.id)).exists(),
     ]
+    if plan_id is not None:
+        retained.append(
+            select(SocialOperationModel.id)
+            .where(
+                SocialOperationModel.id == plan_id,
+                SocialOperationModel.prepared_json.is_not(None),
+            )
+            .exists()
+        )
     if person_id is not None:
         retained.append(
             select(CanonicalPersonModel.id).where(CanonicalPersonModel.id == person_id).exists()

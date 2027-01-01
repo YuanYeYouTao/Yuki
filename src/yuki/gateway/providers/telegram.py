@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, Mapping
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 from urllib.parse import quote
 
 import httpx
@@ -12,6 +12,7 @@ import httpx
 from yuki.domain.messages import InboundMessage
 from yuki.gateway.media import MediaKind, MediaResolutionError, PlatformMediaFile
 from yuki.gateway.provider import GatewayConnectionProfile
+from yuki.gateway.providers.multipart import MultipartUpload
 from yuki.gateway.providers.telegram_activity import TelegramTypingActivity
 from yuki.gateway.social import PlatformSocialOperations, TransportTarget
 from yuki.services.http_logging import redact_httpx_url
@@ -55,7 +56,7 @@ class TelegramClient:
         self,
         method: str,
         params: Mapping[str, Any],
-        files: Mapping[str, tuple[str, bytes, str]] | None = None,
+        files: Mapping[str, tuple[str, bytes | BinaryIO, str]] | None = None,
     ) -> Any:
         try:
             with redact_httpx_url("[telegram-url-redacted]"):
@@ -68,9 +69,14 @@ class TelegramClient:
                         key: value if isinstance(value, str) else json.dumps(value)
                         for key, value in params.items()
                     }
-                    response = await self._client.post(
-                        f"{self._base_url}/bot{self._token}/{method}", data=form, files=files
+                    request = self._client.build_request(
+                        "POST",
+                        f"{self._base_url}/bot{self._token}/{method}",
+                        data=form,
+                        files=files,
                     )
+                    request.stream = MultipartUpload(request)
+                    response = await self._client.send(request)
         except httpx.RequestError:
             raise TelegramAPIError("telegram_transport_unknown", uncertain=True) from None
         try:

@@ -44,7 +44,6 @@ from yuki.persistence.database import write_failure_committed
 from yuki.persistence.people_repository import (
     PeopleRepository,
     PersonForgetPreparation,
-    PrivacyPreparationChanged,
 )
 from yuki.persistence.unit_of_work import next_updated_at
 from yuki.sandbox.resource_cleanup import TaskRetirement
@@ -131,23 +130,10 @@ class IdentityOperations:
             )
             return result
 
-        while True:
-            async with self.database.read_session() as reader:
-                prepared = await self.people.prepare_person_forget(
-                    person_id, session=reader, closed_resources=external
-                )
-            if prepared is None:
-                raise ClientError("not_found")
-            try:
-                async with self.database.immediate_session() as writer:
-                    result = await erase(writer, prepared)
-                if self.people.command_secrets is not None:
-                    await self.people.command_secrets.forget(prepared.person_ids)
-                return result
-            except PrivacyPreparationChanged as exc:
-                if write_failure_committed(exc) is not False:
-                    raise
-                continue
+        result = await self.people.commit_person_forget(person_id, external, erase)
+        if result is None:
+            raise ClientError("not_found")
+        return result
 
     async def change_person(
         self,

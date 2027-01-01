@@ -1,4 +1,7 @@
 [
+  {"question": "群里查定时安排能看到我的私人提醒吗", "page": "schedules"},
+  {"question": "绑定码没收到能再发一次吗", "page": "account-link"},
+  {"question": "群里聊天超过限额会有提示吗", "page": "chat"},
   {"question": "怎么让你替我保管密码", "page": "command-secrets"},
   {"question": "如何保存令牌以后跑命令用", "page": "command-secrets"},
   {"question": "命令密钥能不能删掉", "page": "command-secrets"},

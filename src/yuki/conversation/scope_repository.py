@@ -101,23 +101,43 @@ class ConversationScopeRepository:
     async def generation_matches(
         self, conversation_id: str, generation: int, *, actor_person_id: str | None = None
     ) -> bool:
-        """A person dispatch checks the original actor and turn in the same read."""
-        from yuki.identity.person_identity import person_enabled_condition
-
-        current = select(CanonicalConversationModel.generation).where(
-            CanonicalConversationModel.id == conversation_id
+        return (
+            await self.turn_source_revision(
+                conversation_id, generation, actor_person_id=actor_person_id
+            )
+            is not None
         )
+
+    async def turn_source_revision(
+        self,
+        conversation_id: str,
+        generation: int,
+        *,
+        actor_person_id: str | None = None,
+        work_id: str | None = None,
+    ) -> int | None:
+        """Check the original turn, actor and any active Work in the same read."""
+        from yuki.identity.person_identity import person_enabled_condition
+        from yuki.runtime.work_schema_v1 import work
+
+        current = select(CanonicalConversationModel.prompt_source_revision).where(
+            CanonicalConversationModel.id == conversation_id,
+            CanonicalConversationModel.generation == generation,
+        )
+        if work_id is not None:
+            current = current.where(select(work.c.id).where(work.c.id == work_id).exists())
         async with self._database.read_session() as session:
             if actor_person_id is None:
-                return await session.scalar(current) == generation
-            enabled, actual = (
-                await session.execute(
-                    select(person_enabled_condition(actor_person_id), current.scalar_subquery())
-                )
-            ).one()
-            if not enabled:
-                raise PermissionError("main_person_disabled")
-            return bool(actual == generation)
+                revision = await session.scalar(current)
+            else:
+                enabled, revision = (
+                    await session.execute(
+                        select(person_enabled_condition(actor_person_id), current.scalar_subquery())
+                    )
+                ).one()
+                if not enabled:
+                    raise PermissionError("main_person_disabled")
+            return int(revision) if revision is not None else None
 
     async def _prompt_scope(
         self,

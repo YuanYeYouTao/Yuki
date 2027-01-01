@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from io import BufferedReader
+from typing import Any, BinaryIO, Protocol, cast, runtime_checkable
 
 from yuki.domain.conversations import ConversationScope
+from yuki.media.io import media_io
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,11 +39,37 @@ class TransportMention:
 
 @dataclass(frozen=True, slots=True)
 class TransportMedia:
+    """A sender borrows the verified, rewound snapshot only for this delivery."""
+
     kind: str
-    content: bytes
+    content: bytes | BinaryIO
     filename: str
     mime_type: str
     emoji: bool = False
+    # Record the verified file, never a path that could be replaced between parts.
+    verified: tuple[os.stat_result, str] | None = field(default=None, compare=False, repr=False)
+
+    async def check_snapshot(self) -> None:
+        if self.verified is None or isinstance(self.content, bytes):
+            return
+        original, digest = self.verified
+        stream = cast(BufferedReader, self.content)
+        current = os.fstat(stream.fileno())
+        if current.st_size != original.st_size:
+            raise TransportEffectError("delivery_attachment_changed", uncertain=False)
+        if current.st_mtime_ns == original.st_mtime_ns:
+            return
+
+        def recheck() -> str:
+            # Discard bytes buffered while classifying the attachment before the delay.
+            stream.seek(0, os.SEEK_END)
+            stream.seek(0)
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            stream.seek(0)
+            return actual
+
+        if await media_io(recheck) != digest:
+            raise TransportEffectError("delivery_attachment_changed", uncertain=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +155,9 @@ class TransportReceipt:
     reference: str | None
     # A sent file's native ID when the platform returns no message ID for it.
     file_id: str | None = None
+    # Optional local diagnostics, never delivery evidence.
+    image_encode_seconds: float | None = field(default=None, compare=False, repr=False)
+    call_api_seconds: float | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

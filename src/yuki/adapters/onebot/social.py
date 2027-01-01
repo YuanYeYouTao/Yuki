@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import re
+import shutil
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
 from nonebot.adapters.onebot.v11 import ActionFailed
@@ -32,13 +33,18 @@ from yuki.gateway.social import (
     TransportReceipt,
     TransportTarget,
 )
+from yuki.media.io import media_io
 
 # "@all" is a whole ASCII word: "@allen" stays text, while "@all今晚" still mentions everyone.
 _EVERYONE = re.compile(r"@(?:全体成员|all(?![A-Za-z0-9_]))")
 
 
-def _write_handoff(path: Path, content: bytes) -> None:
-    path.write_bytes(content)
+def _write_handoff(path: Path, content: bytes | BinaryIO) -> None:
+    with path.open("xb") as output:
+        if isinstance(content, bytes):
+            output.write(content)
+        else:
+            shutil.copyfileobj(content, output)
     path.chmod(0o644)
 
 
@@ -125,7 +131,7 @@ class OneBotSocialOperations:
         return (message,)
 
     @asynccontextmanager
-    async def _file(self, content: bytes) -> AsyncIterator[str]:
+    async def _file(self, content: bytes | BinaryIO) -> AsyncIterator[str]:
         if self._root is None or not PurePosixPath(self._gateway_root).is_absolute():
             raise TransportEffectError("artifact_transport_unavailable", uncertain=False)
         root = self._root
@@ -137,20 +143,9 @@ class OneBotSocialOperations:
             root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise TransportEffectError(type(exc).__name__, uncertain=False) from exc
-        worker = asyncio.create_task(asyncio.to_thread(_write_handoff, path, content))
-        cancelled = None
         try:
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError as exc:
-                    cancelled = exc
-                except OSError as exc:
-                    raise TransportEffectError(type(exc).__name__, uncertain=False) from exc
-            if cancelled is not None:
-                raise cancelled
             try:
-                worker.result()
+                await media_io(_write_handoff, path, content)
             except OSError as exc:
                 raise TransportEffectError(type(exc).__name__, uncertain=False) from exc
             yield str(PurePosixPath(self._gateway_root) / token)
@@ -187,21 +182,30 @@ class OneBotSocialOperations:
         bot = cast(Any, handle)
         group = target.kind == "space"
         destination = {"group_id" if group else "user_id": int(target.external_id)}
+
+        async def call(action: str, **params: Any) -> tuple[Any, float]:
+            # OneBot stages the whole file or image before its first native action.
+            if message.media is not None:
+                await message.media.check_snapshot()
+            started = time.perf_counter()
+            result = await bot.call_api(action, **destination, **params)
+            return result, time.perf_counter() - started
+
         media = message.media
         if media is not None and media.kind == "file":
             async with self._file(media.content) as path:
                 if not group:
                     # A private file segment uploads and sends in one action whose
                     # receipt has the real message ID; upload_private_file drops it.
-                    result = await bot.call_api(
+                    result, elapsed = await call(
                         "send_private_msg",
-                        **destination,
                         message=[{"type": "file", "data": {"file": path, "name": media.filename}}],
                     )
-                    return TransportReceipt(parse_onebot_send_receipt(result).platform_message_id)
-                result = await bot.call_api(
-                    "upload_group_file", **destination, file=path, name=media.filename
-                )
+                    return TransportReceipt(
+                        parse_onebot_send_receipt(result).platform_message_id,
+                        call_api_seconds=elapsed,
+                    )
+                result, elapsed = await call("upload_group_file", file=path, name=media.filename)
             # SnowLuma returns no message ID for a group file; its group file ID is
             # what a later quote of it carries.
             reference = file_id = None
@@ -215,7 +219,7 @@ class OneBotSocialOperations:
                     reference = str(value).strip()
                 if isinstance(result.get("file_id"), str):
                     file_id = result["file_id"]
-            return TransportReceipt(reference, file_id=file_id)
+            return TransportReceipt(reference, file_id=file_id, call_api_seconds=elapsed)
         parts: list[dict[str, Any]] = []
         if message.reply_reference is not None:
             parts.append({"type": "reply", "data": {"id": message.reply_reference}})
@@ -234,20 +238,31 @@ class OneBotSocialOperations:
             cursor = mention.text_end
         if cursor < len(message.text):
             parts.append({"type": "text", "data": {"text": message.text[cursor:]}})
+        encoded = None
         if media is not None:
+            started = time.perf_counter()
+            try:
+                file = await image_file(media.content)
+            except OSError as exc:
+                raise TransportEffectError(type(exc).__name__, uncertain=False) from exc
+            encoded = time.perf_counter() - started
             parts.append(
                 {
                     "type": "image",
                     "data": {
-                        "file": await image_file(media.content),
+                        "file": file,
                         **({"sub_type": 1} if media.emoji else {}),
                     },
                 }
             )
-        result = await bot.call_api(
-            "send_group_msg" if group else "send_private_msg", **destination, message=parts
+        result, elapsed = await call(
+            "send_group_msg" if group else "send_private_msg", message=parts
         )
-        return TransportReceipt(parse_onebot_send_receipt(result).platform_message_id)
+        return TransportReceipt(
+            parse_onebot_send_receipt(result).platform_message_id,
+            image_encode_seconds=encoded,
+            call_api_seconds=elapsed,
+        )
 
     async def recall(self, handle: object, target: TransportTarget, reference: str) -> None:
         await cast(Any, handle).call_api("delete_msg", message_id=reference)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,7 @@ from yuki.gateway.social import (
     prepared_transport,
 )
 from yuki.identity.routing import ResolvedSend, RouteSendError
+from yuki.media.io import media_io
 from yuki.persistence.scoped_event_uow import prepare_append
 from yuki.runtime.origin import TurnOrigin
 from yuki.social.confirmed_content import content_sources_retained
@@ -103,7 +105,8 @@ async def resume_deliveries(service: SocialService, *, operation_id: str | None 
             try:
                 while True:
                     service._dispatching[identity] = False
-                    await _resume(service, identity)
+                    with ExitStack() as resources:
+                        await _resume(service, identity, resources)
                     if not service._dispatching[identity]:
                         break
             finally:
@@ -118,23 +121,17 @@ async def _media(
     service: SocialService,
     plan: dict[str, Any],
     layout: dict[str, Any],
+    resources: ExitStack,
 ) -> tuple[dict[str, Any] | None, TransportMedia | None]:
     if not layout["media"]:
         return None, None
     artifact = plan["artifact"]
     if not artifact:
         raise SocialError("delivery_attachment_missing")
-    meta, data = await asyncio.to_thread(
-        service.workspace_service.store.read_bytes, artifact["artifact_id"]
+    _, media = await media_io(
+        lambda: service._open_attachment(resources, artifact["artifact_id"], original=artifact)
     )
-    if not meta["immutable"] or meta["sha256"] != artifact["version"]:
-        raise SocialError("delivery_attachment_changed")
-    return artifact, TransportMedia(
-        artifact["attachment_kind"],
-        data,
-        artifact["filename"],
-        meta.get("mime_type") or "application/octet-stream",
-    )
+    return artifact, media
 
 
 async def _original_route(
@@ -166,7 +163,7 @@ async def _original_route(
     return route
 
 
-async def _resume(service: SocialService, identity: str) -> None:
+async def _resume(service: SocialService, identity: str, resources: ExitStack) -> None:
     async with service.database.read_session() as reader:
         parent = await reader.get(Operation, identity)
         if (
@@ -200,7 +197,7 @@ async def _resume(service: SocialService, identity: str) -> None:
             if physical.status != OperationStatus.PREPARED:
                 return
             layout = plan["parts"][index]
-            artifact, media = await _media(service, plan, layout)
+            artifact, media = await _media(service, plan, layout, resources)
             part = prepared_transport(layout, media)
             args: dict[str, Any] = {}
             content, segments = delivery_body(part, route.platform, artifact)
@@ -260,22 +257,25 @@ async def settle_delivery(
         parent = (
             await reader.get(Operation, row.parent_operation_id) if row.parent_operation_id else row
         )
-        if parent is None or not parent.dispatch_source_json or not parent.prepared_json:
+        if parent is None or not parent.dispatch_source_json:
             raise SocialError("delivery_evidence_unavailable")
         index = int(row.tool_call_id.rpartition(":")[2]) if row.parent_operation_id else 0
         source = json.loads(parent.dispatch_source_json)
-        plan = json.loads(parent.prepared_json)
+        plan = json.loads(parent.prepared_json) if parent.prepared_json is not None else None
         target = service.receipts._receipt(parent, include_prepared=False).target
     context = original_context(source)
-    entry = OriginalEntry(**{key: plan["route"][key] for key in OriginalEntry.__annotations__})
-    layout = plan["parts"][index]
-    message = prepared_transport(layout)
-    reply = source.get("reply_to_event_id") if index == 0 else None
-    artifact = plan.get("artifact") if layout["media"] else None
-    if artifact is not None and isinstance(proof, TransportReceipt) and proof.file_id:
-        artifact = {**artifact, "file_id": proof.file_id}
-    content, segments = delivery_body(message, entry.platform, artifact)
-    prepared = await prepare_append(content, segments=segments)
+    # Erasure can remove the body while the physical outcome is unknown.
+    # The original ACK still settles that operation without a new chat event.
+    if plan is not None:
+        entry = OriginalEntry(**{key: plan["route"][key] for key in OriginalEntry.__annotations__})
+        layout = plan["parts"][index]
+        message = prepared_transport(layout)
+        reply = source.get("reply_to_event_id") if index == 0 else None
+        artifact = plan.get("artifact") if layout["media"] else None
+        if artifact is not None and isinstance(proof, TransportReceipt) and proof.file_id:
+            artifact = {**artifact, "file_id": proof.file_id}
+        content, segments = delivery_body(message, entry.platform, artifact)
+        prepared = await prepare_append(content, segments=segments)
     async with service.database.immediate_session() as session:
         current = await session.get(Operation, operation_id)
         if current is None:
@@ -283,12 +283,18 @@ async def settle_delivery(
         if current.status != "uncertain":
             return service.receipts._receipt(current, include_prepared=False)
         appended = None
-        if isinstance(proof, TransportReceipt) and await content_sources_retained(
-            session,
-            conversation_id=context.conversation_id,
-            target=target,
-            event_ids=(context.trigger_event_id, context.caused_by_event_id, reply),
-            person_id=source.get("actor_person_id") or getattr(context.actor, "person_id", None),
+        if (
+            plan is not None
+            and isinstance(proof, TransportReceipt)
+            and await content_sources_retained(
+                session,
+                plan_id=parent.id,
+                conversation_id=context.conversation_id,
+                target=target,
+                event_ids=(context.trigger_event_id, context.caused_by_event_id, reply),
+                person_id=source.get("actor_person_id")
+                or getattr(context.actor, "person_id", None),
+            )
         ):
             appended = await service._append_delivery(
                 session,

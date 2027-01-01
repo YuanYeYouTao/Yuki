@@ -7,9 +7,10 @@ import json
 from yuki.automation.service import AutomationService
 from yuki.config import Settings
 from yuki.conversation.scope import runtime_conversation_key
-from yuki.domain.conversations import ConversationScope
+from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import InboundMessage
 from yuki.domain.tool_actor import ToolActor
+from yuki.services.commands.catalog import CommandRefused, parse
 from yuki.time.formatting import local_text
 
 
@@ -37,6 +38,14 @@ class AutomationCommandHandler:
         assert message.person_id is not None
         parts = argument.split()
         operation = parts.pop(0).casefold() if parts else "list"
+        if operation == "archive":
+            operation = "completed"
+        try:
+            parse(f"automation {operation}").check_audience(
+                group=message.scope_type is ScopeType.GROUP
+            )
+        except CommandRefused as exc:
+            return exc.message
         if operation == "list":
             if parts:
                 return "格式：/ai automation list"
@@ -51,7 +60,7 @@ class AutomationCommandHandler:
             )
             lines.append("已结束任务：/ai automation completed")
             return "\n".join(lines)
-        if operation in {"completed", "archive"}:
+        if operation == "completed":
             if parts:
                 return "格式：/ai automation completed"
             rows = await self._automation.list_completed(message.person_id)

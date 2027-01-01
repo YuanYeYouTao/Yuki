@@ -41,7 +41,13 @@ from yuki.gateway.media import (
 )
 from yuki.gateway.registry import GatewayConnectionRegistry, RegistryClosed
 from yuki.media.io import media_io
-from yuki.media.resolver import MediaResolutionError, MediaResolver, PreparedAttachment
+from yuki.media.resolver import (
+    MediaResolutionError,
+    MediaResolver,
+    PreparedAttachment,
+    StagedMedia,
+    file_token,
+)
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.services.image_preprocessor import ImagePreprocessingError, ImagePreprocessor
@@ -89,18 +95,16 @@ class _CacheEntry:
     token: tuple[int, int, int, int, int]
 
 
-def _file_token(info: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns)
-
-
-def _cache_entries(root: Path, depth: int = 3) -> Iterator[Path]:
+def _cache_entries(root: Path, active: Path, depth: int = 3) -> Iterator[Path]:
     """Stream the fixed cache layout; never follow directory symlinks."""
     try:
         with os.scandir(root) as entries:
             for entry in entries:
                 path = Path(entry.path)
+                if path == active:
+                    continue
                 if depth > 1 and entry.is_dir(follow_symlinks=False):
-                    yield from _cache_entries(path, depth - 1)
+                    yield from _cache_entries(path, active, depth - 1)
                 yield path
     except OSError:
         return
@@ -120,7 +124,7 @@ def _gc_page(iterator: Iterator[Path]) -> tuple[tuple[_CacheEntry, ...], bool]:
             return tuple(paths), True
         path_bytes += len(os.fsencode(path))
         try:
-            paths.append(_CacheEntry(path, _file_token(path.lstat())))
+            paths.append(_CacheEntry(path, file_token(path.lstat())))
         except OSError:
             continue
     return tuple(paths), False
@@ -133,7 +137,7 @@ def _remove_cache_entries(entries: tuple[_CacheEntry, ...]) -> tuple[_CacheEntry
             return entries[index:]
         try:
             info = entry.path.lstat()
-            if _file_token(info) != entry.token:
+            if file_token(info) != entry.token:
                 continue
             if stat.S_ISDIR(info.st_mode):
                 entry.path.rmdir()
@@ -208,44 +212,18 @@ def _original_still_current(event: Any, live: Any, item: Any, data: dict[str, An
     return current is not None and attachment_origin(current) == attachment_origin(data)
 
 
-@dataclass(frozen=True, slots=True)
-class _CacheFileFacts:
-    head: bytes
-    digest: str
-    byte_size: int
-    token: tuple[int, int, int, int, int]
-
-
-def _cache_file_facts(path: Path) -> _CacheFileFacts:
-    """Hash the streamed original before opening a writer."""
-    initial = path.lstat()
-    if not stat.S_ISREG(initial.st_mode) or not initial.st_size:
-        raise ConversationMediaError("attachment_invalid")
-    token = _file_token(initial)
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(descriptor, "rb") as stream:
-        if _file_token(os.fstat(stream.fileno())) != token:
-            raise ConversationMediaError("attachment_changed")
-        digest = hashlib.sha256()
-        head = b""
-        byte_size = 0
-        while chunk := stream.read(64 * 1024):
-            byte_size += len(chunk)
-            if len(head) < 12:
-                head += chunk[: 12 - len(head)]
-            digest.update(chunk)
-        if (
-            byte_size != initial.st_size
-            or _file_token(os.fstat(stream.fileno())) != token
-            or _file_token(path.lstat()) != token
-        ):
-            raise ConversationMediaError("attachment_changed")
-    return _CacheFileFacts(head, digest.hexdigest(), byte_size, token)
-
-
-def _publish_cache_file(temporary: Path, final: Path, facts: _CacheFileFacts) -> None:
-    if _file_token(temporary.lstat()) != facts.token:
+def _publish_cache_file(
+    temporary: Path, final: Path, facts: StagedMedia, created: float | None = None
+) -> None:
+    if file_token(temporary.lstat()) != facts.token:
         raise ConversationMediaError("attachment_changed")
+    if not facts.head:
+        raise ConversationMediaError("attachment_invalid")
+    if created is not None:
+        # Previews inherit the original lifetime, including after a metadata edit.
+        os.utime(temporary, (created, created))
+        # A linked reader sees this same mtime, even if publication fails.
+        facts.token = file_token(temporary.lstat())
     os.replace(temporary, final)
 
 
@@ -264,6 +242,9 @@ class ConversationMediaService:
         self.videos = videos
         self.database = database
         self.root = root / "v1"
+        # Use this cache volume even when /tmp sits on another mount. A fresh
+        # owner skips only its own readers, so GC reclaims interrupted runs.
+        self._admitted = self.root / uuid4().hex
         self.resolver = resolver
         self.preprocessor = preprocessor
         self.gateway_registry = gateway_registry
@@ -438,6 +419,7 @@ class ConversationMediaService:
                 kind=cast(MediaKind, attachment.kind.value),
                 local_source=attachment.local_source,
                 source_segments=segments,
+                staging_root=self._admitted,
             )
             self._prepared.add(shared)
             self._prepared_origin[shared] = segment_origin(
@@ -712,9 +694,9 @@ class ConversationMediaService:
         self._staging_paths.add(temporary)
         try:
             if shared is not None:
-                await shared.download(temporary)
+                facts = await shared.stage(temporary)
             else:
-                await self.resolver.download_attachment(
+                facts = await self.resolver.download_attachment(
                     MediaReference(file=preview.get("file"), url=preview.get("url")),
                     temporary,
                     max_download_bytes=None,
@@ -723,7 +705,6 @@ class ConversationMediaService:
                     ),
                     kind="image",
                 )
-            facts = await media_io(_cache_file_facts, temporary)
             async with self._lock:
                 current, current_data, _current_segments = (
                     await self._sources(((item.source_event_id, item.attachment_index),))
@@ -738,10 +719,7 @@ class ConversationMediaService:
                     raise ConversationMediaError("attachment_expired")
                 assert current.cached_at is not None
                 created = stored_utc(current.cached_at).timestamp()
-                await media_io(os.utime, temporary, (created, created))
-                # utime changed the staging token; capture the actual publication fact.
-                facts = replace(facts, token=_file_token(await media_io(temporary.lstat)))
-                await media_io(_publish_cache_file, temporary, final, facts)
+                await media_io(_publish_cache_file, temporary, final, facts, created)
             return final
         except MediaResolutionError as exc:
             raise ConversationMediaError(exc.code) from exc
@@ -775,7 +753,7 @@ class ConversationMediaService:
         self._staging_paths.add(temporary)
         try:
             if prepared_media is not None:
-                await prepared_media.download(temporary)
+                facts = await prepared_media.stage(temporary)
             else:
                 # A forwarded snapshot need not belong to the enclosing event's native chat.
                 file_id, gateway = self._download_gateway(
@@ -787,14 +765,13 @@ class ConversationMediaService:
                 reference = MediaReference(
                     file=data.get("file"), url=data.get("url"), platform_file_id=file_id
                 )
-                await self.resolver.download_attachment(
+                facts = await self.resolver.download_attachment(
                     reference,
                     temporary,
                     max_download_bytes=None,
                     gateway=gateway,
                     kind="audio" if item.kind == "record" else cast(MediaKind, item.kind),
                 )
-            facts = await media_io(_cache_file_facts, temporary)
             extension: str | None
             if facts.head.startswith(b"\x1f\x8b"):
                 extension = ".gz"
@@ -1189,7 +1166,7 @@ class ConversationMediaService:
             entries, self._gc_pending = self._gc_pending, ()
         else:
             if self._gc_iterator is None:
-                self._gc_iterator = _cache_entries(self.root)
+                self._gc_iterator = _cache_entries(self.root, self._admitted)
             entries, finished = await _gc_io(_gc_page, self._gc_iterator)
             if finished:
                 self._gc_iterator = None

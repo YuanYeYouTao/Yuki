@@ -525,6 +525,12 @@ class ControlCommandReceiptModel(Base):
     __tablename__ = "control_command_receipts"
     __table_args__ = (
         Index(
+            "uq_control_receipt_ingress",
+            "ingress_fingerprint",
+            unique=True,
+            sqlite_where=text("ingress_fingerprint IS NOT NULL"),
+        ),
+        Index(
             "uq_control_command_receipts_source_event",
             "source_event_id",
             unique=True,
@@ -641,6 +647,7 @@ class ControlCommandReceiptModel(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     principal_id: Mapped[str] = mapped_column(String(36), nullable=False)
     request_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    ingress_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     expected_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Original App namespace, independent of current human and actual device actor.

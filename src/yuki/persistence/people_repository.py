@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Mapping
+import sqlite3
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -25,8 +26,9 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute, aliased
+from sqlalchemy.orm import InstrumentedAttribute, SessionTransaction, aliased
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
@@ -73,7 +75,7 @@ from yuki.memory.dream.db_models import (
     MemoryDreamClusterPreviewModel,
 )
 from yuki.model_runtime.db_models import ModelInvocationModel
-from yuki.persistence.database import Database, write_failure_committed
+from yuki.persistence.database import Database, write_failure_retryable
 from yuki.persistence.history_search import prepare_terms
 from yuki.persistence.history_search_index import replace_event
 from yuki.persistence.models import (
@@ -111,14 +113,17 @@ from yuki.plugin_host.db_models import (
     PluginNotificationOutboxModel,
     PluginStateModel,
 )
+from yuki.runtime import protocol_erasure
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
+from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_repository import WorkRepository
-from yuki.runtime.work_schema_v1 import effects, work
+from yuki.runtime.work_schema_v1 import effects, inputs, moves, work
+from yuki.runtime.work_wait_schema import waits
 from yuki.sandbox.command_secrets import CommandSecrets
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation, TaskRetirement
 from yuki.skills.db_models import SkillModel
-from yuki.social.db_models import SocialEmojiIntentModel
+from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
 
 
 def _redact_privacy_json(value: str, pattern: re.Pattern[str], marker: str) -> str:
@@ -206,57 +211,40 @@ class PrivacyPreparationChanged(ValueError):
 @dataclass(frozen=True)
 class _PrivacySelection:
     query: Select[Any]
-    original_json: str
-    ids: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(str(row[0]) for row in self.rows)
 
     async def verify(self, session: AsyncSession) -> None:
-        current = self.query.subquery()
-        wanted = func.json_each(self.original_json).table_valued("value")
-        columns = tuple(current.c)
-        same = and_(
-            *(
-                column.is_(func.json_extract(wanted.c.value, f"$[{index}]"))
-                for index, column in enumerate(columns)
-            )
-        )
-        rows = tuple(
-            await session.execute(
-                select(columns[0], same)
-                .select_from(
-                    current.outerjoin(
-                        wanted, columns[0] == func.json_extract(wanted.c.value, "$[0]")
-                    )
-                )
-                .order_by(columns[0])
-            )
-        )
-        if tuple(row[0] for row in rows) != self.ids or not all(row[1] for row in rows):
+        if tuple(tuple(row) for row in await session.execute(self.query)) != self.rows:
             raise PrivacyPreparationChanged()
 
 
 async def _privacy_selection(reader: AsyncSession, query: Select[Any]) -> _PrivacySelection:
-    # SQL casts match SQLite's actual stored scalar representation. Large original
-    # JSON stays a parameter; validation returns only IDs and equality results.
-    normalized = query.with_only_columns(
-        *(
-            cast(column, String).label(f"value_{index}")
-            for index, column in enumerate(query.selected_columns)
-        ),
-        maintain_column_froms=True,
-    ).distinct()
-    rows = sorted(tuple(row) for row in await reader.execute(normalized))
-    return _PrivacySelection(
-        normalized, json.dumps(rows, ensure_ascii=False), tuple(row[0] for row in rows)
-    )
+    # The first column is the original identity. A stale WAL snapshot compares
+    # the very same ordered projection on a new reader, before writer admission.
+    ordered = query.distinct().order_by(query.selected_columns[0])
+    return _PrivacySelection(ordered, tuple(tuple(row) for row in await reader.execute(ordered)))
 
 
 @dataclass(frozen=True)
 class PersonForgetPreparation:
+    snapshot: SessionTransaction | None
     person_id: str
     person_ids: tuple[str, ...]
     ownership: tuple[BindingOwnership, ...]
     private_ids: tuple[str, ...]
     affected_ids: tuple[str, ...]
+    work_ids: tuple[str, ...]
+    input_ids: tuple[int, ...]
+    retired_prefixes: tuple[protocol_erasure.RetiredPrefix, ...]
+    delivery_plan_ids: tuple[str, ...]
+    unclaimed_delivery_ids: tuple[str, ...]
+    emoji_ids: tuple[str, ...]
+    erased_event_ids: str
+    owned_event_ids: str
     source_receipt_ids: tuple[int, ...]
     source_artifact_ids: tuple[str, ...]
     redactions: tuple[_EventRedaction, ...]
@@ -365,6 +353,174 @@ def _privacy_mentions(
         )
         conditions.append(and_(_ownership_window(item), or_(actual_mention, damaged_source)))
     return or_(false(), *conditions)
+
+
+async def _work_erasure(
+    reader: AsyncSession,
+    *,
+    person_ids: tuple[str, ...],
+    private_ids: tuple[str, ...],
+    event_ids: set[int],
+    initiative_ids: tuple[str, ...],
+    artifact_ids: tuple[str, ...],
+) -> tuple[_PrivacySelection, _PrivacySelection, _PrivacySelection]:
+    """Follow durable ownership and copied evidence, not shared prompt visibility.
+
+    The event/initiative/artifact selections have their own source proofs. Reuse
+    their exact IDs here so the writer need not reread history for each edge.
+    """
+    events = select(func.json_each(json.dumps(sorted(event_ids))).table_valued("value").c.value)
+
+    def original(conversation: Any, source: Any) -> ColumnElement[bool]:
+        return or_(
+            conversation.in_(private_ids),
+            func.json_extract(source, "$.actor_person_id").in_(person_ids),
+            func.json_extract(source, "$.trigger_event_id").in_(events),
+            func.json_extract(source, "$.initiative_run_id").in_(initiative_ids),
+        )
+
+    task = SandboxTaskRunModel
+    task_source = original(task.source_conversation_id, task.source_json)
+    copied = func.json_each(effects.c.receipt_json, "$.outcome.source_event_ids").table_valued(
+        "value"
+    )
+    condition = func.json_each(waits.c.conditions_json).table_valued("value")
+    attached = select(work.c.id).where(
+        or_(
+            original(work.c.conversation_id, work.c.source_json),
+            work.c.id.in_(select(inputs.c.work_id).where(inputs.c.event_id.in_(events))),
+            work.c.id.in_(select(moves.c.work_id).where(moves.c.actor_person_id.in_(person_ids))),
+            work.c.id.in_(
+                select(func.json_extract(task.source_json, "$.work_id")).where(task_source)
+            ),
+            work.c.id.in_(
+                select(ToolArtifactModel.work_id).where(
+                    ToolArtifactModel.handle_id.in_(artifact_ids)
+                )
+            ),
+            work.c.id.in_(
+                select(effects.c.work_id).where(
+                    select(copied.c.value).where(cast(copied.c.value, Integer).in_(events)).exists()
+                )
+            ),
+            work.c.id.in_(
+                select(waits.c.work_id).where(
+                    or_(
+                        and_(
+                            waits.c.principal_kind == "person", waits.c.principal_id.in_(person_ids)
+                        ),
+                        select(condition.c.value)
+                        .where(
+                            or_(
+                                func.json_extract(condition.c.value, "$.question_event_id").in_(
+                                    events
+                                ),
+                                func.json_extract(condition.c.value, "$.matched.event_id").in_(
+                                    events
+                                ),
+                            )
+                        )
+                        .exists(),
+                    )
+                )
+            ),
+        )
+    )
+    # A parent's checkpoint can carry its worker's result, and a worker can
+    # retain the parent's instruction. UNION visits each related node once.
+    tree = attached.cte("erased_work", recursive=True)
+    tree = tree.union(
+        select(work.c.parent_work_id)
+        .join(tree, work.c.id == tree.c.id)
+        .where(work.c.parent_work_id.is_not(None)),
+        select(work.c.id).join(tree, work.c.parent_work_id == tree.c.id),
+    )
+    return (
+        await _privacy_selection(reader, select(tree.c.id)),
+        await _privacy_selection(reader, select(inputs.c.id).where(inputs.c.event_id.in_(events))),
+        await _privacy_selection(reader, select(task.request_id).where(task_source)),
+    )
+
+
+async def _delivery_erasure(
+    reader: AsyncSession,
+    *,
+    person_ids: tuple[str, ...],
+    private_ids: tuple[str, ...],
+    event_ids: set[int],
+    work_ids: tuple[str, ...],
+    stale_work_ids: tuple[str, ...],
+) -> tuple[_PrivacySelection, _PrivacySelection]:
+    """Select private bodies while their original Work and events still exist."""
+    events = select(func.json_each(json.dumps(sorted(event_ids))).table_valued("value").c.value)
+
+    def removed(row: Any, source: Any) -> ColumnElement[bool]:
+        copied = func.json_each(source, "$.source_event_ids").table_valued("value")
+        return or_(
+            row.source_conversation_id.in_(private_ids),
+            and_(row.target_kind == "person", row.target_id.in_(person_ids)),
+            and_(
+                source.is_not(None),
+                or_(
+                    func.json_extract(source, "$.context.actor.person_id").in_(person_ids),
+                    func.json_extract(source, "$.actor_person_id").in_(person_ids),
+                    func.json_extract(source, "$.context.caused_by_event_id").in_(events),
+                    func.json_extract(source, "$.work_id").in_(work_ids),
+                    func.json_extract(source, "$.context.trigger_event_id").in_(events),
+                    func.json_extract(source, "$.reply_to_event_id").in_(events),
+                    select(copied.c.value).where(copied.c.value.in_(events)).exists(),
+                    select(ChatEventModel.id)
+                    .where(
+                        ChatEventModel.id.in_(events),
+                        ChatEventModel.canonical_conversation_id == row.source_conversation_id,
+                        ChatEventModel.id > func.json_extract(source, "$.starts_after_event_id"),
+                        ChatEventModel.id <= func.json_extract(source, "$.summary_coverage"),
+                    )
+                    .exists(),
+                ),
+            ),
+        )
+
+    plan = SocialOperationModel
+    emoji = SocialEmojiIntentModel
+    # Before the first physical claim, only the original effect binds the plan.
+    # A stale prompt cannot revoke an unrelated earlier completed effect.
+    original_plans = select(
+        func.json_extract(effects.c.receipt_json, "$.invocation.original_domain_ref")
+    ).where(
+        or_(
+            effects.c.work_id.in_(work_ids),
+            and_(effects.c.work_id.in_(stale_work_ids), effects.c.state == "prepared"),
+        )
+    )
+    # A split operation stores its text once on the parent. Each physical
+    # child can also own a Work reservation with the corresponding arguments.
+    parts = aliased(plan)
+    selected = (
+        select(plan.id)
+        .where(
+            plan.prepared_json.is_not(None),
+            or_(
+                removed(plan, plan.dispatch_source_json),
+                plan.event_id.in_(events),
+                plan.id.in_(select(parts.parent_operation_id).where(parts.event_id.in_(events))),
+                ("social:" + plan.id).in_(original_plans),
+            ),
+        )
+        .cte("erased_plans")
+    )
+    return (
+        await _privacy_selection(
+            reader,
+            select(plan.id, plan.status).where(
+                or_(
+                    plan.id.in_(select(selected.c.id)),
+                    plan.parent_operation_id.in_(select(selected.c.id)),
+                ),
+            ),
+        ),
+        await _privacy_selection(reader, select(emoji.id).where(removed(emoji, emoji.source_json))),
+    )
 
 
 class PeopleRepository:
@@ -618,23 +774,50 @@ class PeopleRepository:
             marker=marker,
         )
 
+        async def erase(writer: AsyncSession, prepared: PersonForgetPreparation) -> bool:
+            return await self.apply_person_forget(writer, prepared, marker=marker)
+
+        return bool(await self.commit_person_forget(person_id, external, erase, marker=marker))
+
+    async def commit_person_forget[T](
+        self,
+        person_id: str,
+        external: PersonForgetPreparation | None,
+        erase: Callable[[AsyncSession, PersonForgetPreparation], Awaitable[T]],
+        *,
+        marker: str = "[已删除用户]",
+    ) -> T | None:
+        """Upgrade the exact prepared reader. Only a stale snapshot needs revalidation."""
+        prepared = None
         while True:
             async with self._database.read_session() as reader:
-                prepared = await self.prepare_person_forget(
-                    person_id, marker=marker, session=reader, closed_resources=external
-                )
-            if prepared is None:
-                return False
-            try:
-                async with self._database.immediate_session() as writer:
-                    deleted = await self.apply_person_forget(writer, prepared, marker=marker)
-                if deleted and self.command_secrets is not None:
-                    await self.command_secrets.forget(prepared.person_ids)
-                return deleted
-            except PrivacyPreparationChanged as exc:
-                if write_failure_committed(exc) is not False:
-                    raise
-                continue
+                if prepared is None:
+                    prepared = await self.prepare_person_forget(
+                        person_id, marker=marker, session=reader, closed_resources=external
+                    )
+                    if prepared is None:
+                        return None
+                else:
+                    # An unrelated concurrent change need not repeat preparation.
+                    # Proof queries and resource inspection stay outside the writer.
+                    try:
+                        await self.verify_person_forget(reader, prepared)
+                        prepared = replace(prepared, snapshot=reader.sync_session.get_transaction())
+                    except PrivacyPreparationChanged:
+                        prepared = None
+                        continue
+                try:
+                    async with self._database.immediate_session(snapshot=reader) as writer:
+                        result = await erase(writer, prepared)
+                except OperationalError as exc:
+                    if getattr(
+                        exc.orig, "sqlite_errorcode", None
+                    ) != sqlite3.SQLITE_BUSY_SNAPSHOT or not write_failure_retryable(exc):
+                        raise
+                    continue
+            if self.command_secrets is not None:
+                await self.command_secrets.forget(prepared.person_ids)
+            return result
 
     async def prepare_person_forget_resources(
         self,
@@ -654,7 +837,7 @@ class PeopleRepository:
         )
         return replace(prepared, peer_cleanup_results=tuple(receipts))
 
-    async def prepare_person_forget(  # noqa: C901
+    async def prepare_person_forget(  # noqa: C901, PLR0912
         self,
         person_id: str,
         *,
@@ -700,9 +883,6 @@ class PeopleRepository:
             mentions = _privacy_mentions(person_ids, ownership)
             erased_events = select(ChatEventModel.id).where(or_(owned, mentions))
 
-            copied_events = func.json_each(
-                effects.c.receipt_json, "$.outcome.source_event_ids"
-            ).table_valued("value")
             copied_tools = func.json_each(
                 MemoryToolReceiptModel.source_event_ids_json
             ).table_valued("value")
@@ -726,35 +906,6 @@ class PeopleRepository:
                         .exists()
                     )
                 )
-            )
-            affected = set(private_ids)
-            affected.update(
-                await reader.scalars(
-                    select(work.c.conversation_id)
-                    .join(effects, effects.c.work_id == work.c.id)
-                    .where(
-                        select(copied_events.c.value)
-                        .where(cast(copied_events.c.value, Integer).in_(erased_events))
-                        .exists()
-                    )
-                    .distinct()
-                )
-            )
-            affected.update(
-                item
-                for item in await reader.scalars(
-                    select(ChatEventModel.canonical_conversation_id)
-                    .where(
-                        or_(
-                            owned,
-                            _privacy_mentions(
-                                person_ids, tuple(item for item in ownership if not item.bounded)
-                            ),
-                        )
-                    )
-                    .distinct()
-                )
-                if item is not None
             )
             redactions = []
             for event in await reader.scalars(select(ChatEventModel).where(mentions, ~owned)):
@@ -844,9 +995,6 @@ class PeopleRepository:
                         ),
                     )
                 )
-            resources = await ResourceCleanupPreparation.prepare(
-                reader, conversation_ids=tuple(sorted(affected))
-            )
             sources = func.json_each(InitiativeRunModel.sources_json).table_valued("value")
             owned_events = select(ChatEventModel.id).where(owned)
             owned_facts = select(MemoryFactModel.id).where(
@@ -989,14 +1137,61 @@ class PeopleRepository:
             # Old checkpoints stored rendered context without a separate event map.
             # Read only the program's original envelope, never a body/platform label.
             context = func.json_each(checkpoint, "$.payload.context_events").table_valued("value")
-            erased_context_ids = set(await reader.scalars(erased_events))
-            event_conversations = select(ChatEventModel.canonical_conversation_id).where(
-                ChatEventModel.id.in_(erased_events)
-            )
+            erased_context_ids: set[int] = set()
+            event_conversations: dict[str, set[int]] = {}
+            for event_id, conversation in await reader.execute(
+                erased_events.add_columns(ChatEventModel.canonical_conversation_id)
+            ):
+                erased_context_ids.add(event_id)
+                if conversation is not None:
+                    event_conversations.setdefault(conversation, set()).add(event_id)
             context_owners = select(CanonicalConversationModel).where(
-                CanonicalConversationModel.id.in_(event_conversations)
+                CanonicalConversationModel.id.in_(tuple(event_conversations))
             )
             owners = tuple(await reader.scalars(context_owners))
+            work_proof, input_proof, task_proof = await _work_erasure(
+                reader,
+                person_ids=person_ids,
+                private_ids=private_ids,
+                event_ids=erased_context_ids,
+                initiative_ids=initiative_ids,
+                artifact_ids=source_artifact_ids,
+            )
+            journal_proof = await _privacy_selection(
+                reader,
+                protocol_erasure.surviving_journals(tuple(event_conversations), work_proof.ids),
+            )
+            media_proof = await _privacy_selection(
+                reader, protocol_erasure.media_evidence(journal_proof.ids)
+            )
+            retired_prefixes = await protocol_erasure.retirements(
+                self._database,
+                journal_proof.rows,
+                media_proof.rows,
+                erased_context_ids,
+                event_conversations,
+            )
+            stale_work_ids = tuple(item.work_id for item in retired_prefixes)
+            plan_proof, emoji_proof = await _delivery_erasure(
+                reader,
+                person_ids=person_ids,
+                private_ids=private_ids,
+                event_ids=erased_context_ids,
+                work_ids=work_proof.ids,
+                stale_work_ids=stale_work_ids,
+            )
+            affected = {*private_ids, *(owner.id for owner in owners)}
+            affected.update(
+                await reader.scalars(
+                    select(work.c.conversation_id).where(work.c.id.in_(work_proof.ids))
+                )
+            )
+            resources = await ResourceCleanupPreparation.prepare(
+                reader,
+                conversation_ids=tuple(sorted(affected)),
+                work_ids=work_proof.ids,
+                additional_request_ids=task_proof.ids,
+            )
             legacy_context = (
                 select(
                     MemorySelfReflectionRunModel.id,
@@ -1092,14 +1287,6 @@ class PeopleRepository:
                     .where(cast(copied_artifacts.c.value, Integer).in_(erased_events))
                     .exists()
                 ),
-                select(work.c.conversation_id)
-                .join(effects, effects.c.work_id == work.c.id)
-                .where(
-                    select(copied_events.c.value)
-                    .where(cast(copied_events.c.value, Integer).in_(erased_events))
-                    .exists()
-                )
-                .distinct(),
                 select(InitiativeRunModel.id).where(
                     or_(
                         InitiativeRunModel.conversation_id.in_(private_ids),
@@ -1123,11 +1310,24 @@ class PeopleRepository:
                 [await _privacy_selection(reader, query) for query in proof_queries]
             )
         prepared = PersonForgetPreparation(
+            snapshot=reader.sync_session.get_transaction(),
+            delivery_plan_ids=plan_proof.ids,
+            unclaimed_delivery_ids=tuple(
+                identity for identity, status in plan_proof.rows if status == "prepared"
+            ),
+            emoji_ids=emoji_proof.ids,
             person_id=person_id,
             person_ids=person_ids,
             ownership=ownership,
             private_ids=private_ids,
             affected_ids=tuple(sorted(affected)),
+            work_ids=work_proof.ids,
+            input_ids=tuple(map(int, input_proof.ids)),
+            retired_prefixes=retired_prefixes,
+            erased_event_ids=json.dumps(sorted(erased_context_ids)),
+            owned_event_ids=json.dumps(
+                sorted(erased_context_ids.difference(item.event_id for item in redactions))
+            ),
             source_receipt_ids=source_receipt_ids,
             source_artifact_ids=source_artifact_ids,
             redactions=tuple(redactions),
@@ -1136,7 +1336,16 @@ class PeopleRepository:
             initiative_ids=initiative_ids,
             reflection_checkpoint_ids=tuple(sorted(reflection_checkpoint_ids)),
             resource_cleanup=resources,
-            sources=source_proofs,
+            sources=(
+                *source_proofs,
+                work_proof,
+                input_proof,
+                task_proof,
+                plan_proof,
+                emoji_proof,
+                journal_proof,
+                media_proof,
+            ),
         )
         if closed_resources is not None:
             if (
@@ -1155,16 +1364,11 @@ class PeopleRepository:
             prepared = replace(prepared, peer_cleanup_results=closed_resources.peer_cleanup_results)
         return prepared
 
-    async def apply_person_forget(  # noqa: C901, PLR0912
-        self,
-        session: AsyncSession,
-        prepared: PersonForgetPreparation,
-        *,
-        marker: str = "[已删除用户]",
-    ) -> bool:
+    @staticmethod
+    async def verify_person_forget(
+        session: AsyncSession, prepared: PersonForgetPreparation
+    ) -> None:
         person_id = prepared.person_id
-        if await session.get(CanonicalPersonModel, person_id) is None:
-            return False
         person_ids = await person_family_ids(session, person_id)
         if person_ids != prepared.person_ids:
             raise PrivacyPreparationChanged()
@@ -1179,6 +1383,22 @@ class PeopleRepository:
             ):
                 raise
             raise PrivacyPreparationChanged() from exc
+
+    async def apply_person_forget(
+        self,
+        session: AsyncSession,
+        prepared: PersonForgetPreparation,
+        *,
+        marker: str = "[已删除用户]",
+    ) -> bool:
+        """Apply only to the same read transaction promoted by commit_person_forget."""
+        if (
+            prepared.snapshot is None
+            or prepared.snapshot is not session.sync_session.get_transaction()
+        ):
+            raise PrivacyPreparationChanged()
+        person_id = prepared.person_id
+        person_ids = prepared.person_ids
         if prepared.resource_cleanup.has_external_resources:
             if prepared.peer_cleanup_results is None:
                 raise ValueError("external_agent_cleanup_unconfirmed")
@@ -1189,10 +1409,7 @@ class PeopleRepository:
             .where(MemorySelfReflectionRunModel.id.in_(prepared.reflection_checkpoint_ids))
             .values(checkpoint_json=None)
         )
-        owned = _privacy_owned_events(person_ids, prepared.private_ids, ownership)
-        event_ids = select(ChatEventModel.id).where(
-            or_(owned, _privacy_mentions(person_ids, ownership))
-        )
+        event_ids = select(func.json_each(prepared.erased_event_ids).table_valued("value").c.value)
         await session.execute(
             delete(MemoryClaimCandidateModel).where(
                 MemoryClaimCandidateModel.id.in_(
@@ -1215,17 +1432,16 @@ class PeopleRepository:
             )
         )
 
-        now = datetime.now(UTC)
-        for conversation_id in prepared.affected_ids:
-            await WorkRepository.purge_scope(session, conversation_id)
-            if conversation_id not in prepared.private_ids:
-                conversation = await session.get(CanonicalConversationModel, conversation_id)
-                if conversation is not None:
-                    conversation.generation += 1
-                    conversation.starts_after_event_id = conversation.last_event_id
-                    conversation.last_generation_change_event_id = 0
-                    conversation.revision += 1
-                    conversation.updated_at = now
+        # Event and observation triggers invalidate paid prompt sources without
+        # changing the group generation, its start watermark or its Work lease.
+        await protocol_erasure.retire_prefixes(session, prepared.retired_prefixes)
+        await WorkRepository.purge_private_material(
+            session,
+            projection_ids=prepared.affected_ids,
+            work_ids=prepared.work_ids,
+            retired_scopes=prepared.private_ids,
+            input_ids=prepared.input_ids,
+        )
         await session.execute(
             delete(SandboxTaskContinuationModel).where(
                 SandboxTaskContinuationModel.request_id.in_(prepared.sandbox_request_ids)
@@ -1316,13 +1532,42 @@ class PeopleRepository:
                 .values(**values)
             )
         await session.execute(
-            delete(SocialEmojiIntentModel).where(
-                or_(
-                    SocialEmojiIntentModel.source_conversation_id.in_(prepared.private_ids),
-                    func.json_extract(
-                        SocialEmojiIntentModel.source_json, "$.context.actor.person_id"
-                    ).in_(person_ids),
-                )
+            delete(SocialEmojiIntentModel).where(SocialEmojiIntentModel.id.in_(prepared.emoji_ids))
+        )
+        # A split parent remains "prepared" even after all parts settled.
+        # Revoke its remaining authority and remove its body, preserving the
+        # original physical statuses, hashes and sources for an outstanding ACK.
+        plan = SocialOperationModel
+        pending = and_(
+            plan.status == "prepared",
+            or_(
+                plan.planned_parts.is_(None),
+                plan.presence_id.is_(None),
+                plan.dispatch_source_json.is_not(None),
+            ),
+        )
+        await session.execute(
+            update(plan)
+            .where(plan.id.in_(prepared.delivery_plan_ids))
+            .values(
+                status=case((pending, "failed"), else_=plan.status),
+                error_category=case(
+                    (pending, "delivery_source_removed"), else_=plan.error_category
+                ),
+                prepared_json=None,
+                dispatch_source_json=case((plan.next_part.is_(None), plan.dispatch_source_json)),
+                next_part=None,
+            )
+        )
+        await session.execute(
+            update(deliveries)
+            .where(deliveries.c.id.in_(prepared.delivery_plan_ids))
+            .values(
+                state=case(
+                    (deliveries.c.id.in_(prepared.unclaimed_delivery_ids), "failed"),
+                    else_=deliveries.c.state,
+                ),
+                payload_json="{}",
             )
         )
         device_ids = select(ClientDeviceModel.id).where(ClientDeviceModel.person_id.in_(person_ids))
@@ -1351,7 +1596,9 @@ class PeopleRepository:
         await session.execute(
             delete(AdminOperationEventModel).where(AdminOperationEventModel.id.in_(audit_ids))
         )
-        owned_event_ids = select(ChatEventModel.id).where(owned)
+        owned_event_ids = select(
+            func.json_each(prepared.owned_event_ids).table_valued("value").c.value
+        )
         await session.execute(
             update(ChatEventModel)
             .where(ChatEventModel.reply_to_event_id.in_(owned_event_ids))
@@ -1362,7 +1609,7 @@ class PeopleRepository:
             .where(ChatEventModel.caused_by_event_id.in_(owned_event_ids))
             .values(caused_by_event_id=None)
         )
-        await session.execute(delete(ChatEventModel).where(owned))
+        await session.execute(delete(ChatEventModel).where(ChatEventModel.id.in_(owned_event_ids)))
         await session.execute(
             delete(MembershipModel).where(MembershipModel.canonical_person_id.in_(person_ids))
         )

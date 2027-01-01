@@ -5,13 +5,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import errno
 import hashlib
 import inspect
 import ipaddress
+import os
 import socket
-from collections.abc import Awaitable, Callable, Sequence
-from contextlib import aclosing, nullcontext
+import stat
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import ExitStack, aclosing, nullcontext
 from copy import copy
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import SplitResult, urljoin, urlsplit, urlunsplit
@@ -32,6 +37,75 @@ _BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home", ".doc
 HostResolver = Callable[[str, int], Awaitable[Sequence[str]] | Sequence[str]]
 
 
+def file_token(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns)
+
+
+@dataclass(slots=True)
+class StagedMedia:
+    """Facts from the bytes written, tied to the exact staged file."""
+
+    head: bytes
+    digest: str
+    token: tuple[int, int, int, int, int]
+
+    def link(self, original: Path, destination: Path) -> StagedMedia:
+        if file_token(original.lstat()) != self.token:
+            raise MediaResolutionError("attachment_changed", "附件内容已变化")
+        try:
+            os.link(original, destination)
+        except OSError as exc:
+            if exc.errno not in {errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS}:
+                raise
+            # A cache on a separate volume must copy. Verify in the same pass.
+            with ExitStack() as stack:
+                return _OriginalWriter(stack, destination).copy((original, self.digest), None)
+        return self
+
+
+class _OriginalWriter:
+    """Collect the format header and digest during the one physical write."""
+
+    def __init__(self, stack: ExitStack, path: Path) -> None:
+        self.path = path
+        self.output = stack.enter_context(path.open("wb"))
+        self.hash = hashlib.sha256()
+        self.head = b""
+        self.size = 0
+
+    def write(self, chunk: bytes) -> None:
+        self.output.write(chunk)
+        self.size += len(chunk)
+        if len(self.head) < 12:
+            self.head += chunk[: 12 - len(self.head)]
+        self.hash.update(chunk)
+
+    def write_media(self, media: DownloadedMedia) -> StagedMedia:
+        self.output.write(media.content)
+        self.head, self.size = media.content[:12], media.byte_size
+        return self.finish(media.content_hash)
+
+    def copy(self, source: tuple[Path, str], maximum: int | None) -> StagedMedia:
+        path, expected = source
+        for chunk in _local_chunks(path, maximum):
+            self.write(chunk)
+        if self.hash.hexdigest() != expected:
+            raise MediaResolutionError("attachment_changed", "附件内容已变化")
+        return self.finish(expected)
+
+    def finish(self, digest: str | None = None) -> StagedMedia:
+        self.output.flush()
+        info = os.fstat(self.output.fileno())
+        token = file_token(info)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or self.size != info.st_size
+            or file_token(self.path.lstat()) != token
+        ):
+            raise MediaResolutionError("attachment_changed", "附件内容已变化")
+        return StagedMedia(self.head, digest or self.hash.hexdigest(), token)
+
+
 class PreparedAttachment:
     """One admitted attachment's bytes, shared only by that message's consumers.
 
@@ -50,6 +124,7 @@ class PreparedAttachment:
         max_download_bytes: int | None = None,
         local_source: tuple[Path, str] | None = None,
         source_segments: str = "",
+        staging_root: Path | None = None,
     ) -> None:
         self._resolver = resolver
         self._reference = reference
@@ -58,35 +133,38 @@ class PreparedAttachment:
         self._max_download_bytes = max_download_bytes
         self._local_source = local_source
         self.source_segments = source_segments
+        self._staging_root = staging_root
         self._directory: TemporaryDirectory[str] | None = None
-        self._task: asyncio.Task[tuple[Path, str]] | None = None
+        self._task: asyncio.Task[tuple[Path, StagedMedia]] | None = None
         self._readers = 0
 
-    async def _download(self) -> tuple[Path, str]:
-        directory = TemporaryDirectory(prefix="yuki-admitted-media-")
-        self._directory = directory
-        path = Path(directory.name) / "original"
-        try:
-            if self._local_source is not None:
-                await media_io(read_local_media, self._local_source, self._max_download_bytes, path)
+    async def _download(self) -> tuple[Path, StagedMedia]:
+        directory: TemporaryDirectory[str] | None = None
+
+        def temporary() -> Path:
+            nonlocal directory
+            if self._staging_root is not None:
+                self._staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                directory = TemporaryDirectory(dir=self._staging_root)
             else:
-                await self._resolver.download_attachment(
-                    self._reference,
-                    path,
-                    max_download_bytes=self._max_download_bytes,
-                    gateway=self._gateway,
-                    kind=self._kind,
-                )
+                directory = TemporaryDirectory(prefix="yuki-admitted-media-")
+            return Path(directory.name) / "original"
 
-            def digest() -> str:
-                with path.open("rb") as stream:
-                    return hashlib.file_digest(stream, "sha256").hexdigest()
-
-            return path, await media_io(digest)
+        try:
+            path = await media_io(temporary)
+            facts = await self._resolver.download_attachment(
+                self._reference,
+                path,
+                max_download_bytes=self._max_download_bytes,
+                local_source=self._local_source,
+                gateway=self._gateway,
+                kind=self._kind,
+            )
+            self._directory = directory
+            return path, facts
         except BaseException:
-            if self._directory is directory:
-                self._directory = None
-            await media_io(directory.cleanup)
+            if directory is not None:
+                await media_io(directory.cleanup)
             raise
 
     async def close(self) -> None:
@@ -97,7 +175,7 @@ class PreparedAttachment:
             directory, self._directory = self._directory, None
             await media_io(directory.cleanup)
 
-    async def source(self) -> tuple[Path, str]:
+    async def _original(self) -> tuple[Path, StagedMedia]:
         if self._task is None:
             self._task = asyncio.create_task(self._download(), name="admitted-media-download")
         task = self._task
@@ -110,6 +188,18 @@ class PreparedAttachment:
                 self._task = None
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    async def source(self) -> tuple[Path, str]:
+        # App uploads already have an owned immutable version. Readers verify
+        # that version while consuming it, without making a second original.
+        if self._local_source is not None and self._max_download_bytes is None:
+            return self._local_source
+        path, facts = await self._original()
+        return path, facts.digest
+
+    async def stage(self, destination: Path) -> StagedMedia:
+        path, facts = await self._original()
+        return await media_io(facts.link, path, destination)
 
     async def resolve(self, max_download_bytes: int) -> DownloadedMedia:
         source = await self.source()
@@ -209,16 +299,19 @@ class MediaResolver:
         except Exception as exc:
             raise MediaResolutionError("resource_lookup_failed", "平台媒体查询失败") from exc
 
+    def _platform_content(self, location: PlatformMediaFile) -> DownloadedMedia:
+        if not location.content:
+            raise MediaResolutionError("empty_media", "平台媒体为空")
+        if (
+            self._max_download_bytes is not None
+            and len(location.content) > self._max_download_bytes
+        ):
+            raise MediaResolutionError("too_large", "平台媒体超过下载预算")
+        return _downloaded(location.content, location.content_type)
+
     async def _read_platform_file(self, location: PlatformMediaFile) -> DownloadedMedia:
         if location.content is not None:
-            if not location.content:
-                raise MediaResolutionError("empty_media", "平台媒体为空")
-            if (
-                self._max_download_bytes is not None
-                and len(location.content) > self._max_download_bytes
-            ):
-                raise MediaResolutionError("too_large", "平台媒体超过下载预算")
-            return _downloaded(location.content, location.content_type)
+            return await media_io(self._platform_content, location)
         if location.chunks is not None:
             content = bytearray()
             async with aclosing(location.chunks()) as chunks:
@@ -267,7 +360,7 @@ class MediaResolver:
                 return value
         raise gateway_error or MediaResolutionError("resource_unavailable", "语音缺少可读取资源")
 
-    async def download_attachment(  # noqa: C901, PLR0912
+    async def download_attachment(
         self,
         reference: MediaReference,
         destination: Path,
@@ -276,14 +369,27 @@ class MediaResolver:
         local_source: tuple[Path, str] | None = None,
         gateway: PlatformMediaGateway | None = None,
         kind: MediaKind = "file",
-    ) -> None:
-        """Stream event media to a caller-owned temporary path using the same URL policy."""
-        if local_source is not None:
-            await media_io(read_local_media, local_source, max_download_bytes, destination)
-            return
-        bounded = self.with_limits(max_download_bytes, self._timeout_seconds)
+    ) -> StagedMedia:
+        """Stream to the caller's temporary file and capture its publication facts."""
+        stack = ExitStack()
+        try:
+            output = await media_io(_OriginalWriter, stack, destination)
+            if local_source is not None:
+                return await media_io(output.copy, local_source, max_download_bytes)
+            bounded = self.with_limits(max_download_bytes, self._timeout_seconds)
+            return await bounded._write_attachment(reference, output, gateway, kind)
+        finally:
+            await media_io(stack.close)
+
+    async def _write_attachment(
+        self,
+        reference: MediaReference,
+        output: _OriginalWriter,
+        gateway: PlatformMediaGateway | None,
+        kind: MediaKind,
+    ) -> StagedMedia:
         source = (
-            await bounded._audio_source(reference, gateway or self._gateway)
+            await self._audio_source(reference, gateway or self._gateway)
             if kind == "audio"
             else (
                 reference.url
@@ -294,45 +400,45 @@ class MediaResolver:
         if isinstance(source, str):
             if _looks_like_http(source):
                 async with (
-                    asyncio.timeout(bounded._timeout_seconds)
-                    if max_download_bytes is not None
+                    asyncio.timeout(self._timeout_seconds)
+                    if self._max_download_bytes is not None
                     else nullcontext()
                 ):
-                    await bounded._download_with_redirects(source, destination=destination)
-                return
+                    await self._download_with_redirects(source, output=output)
+                return await media_io(output.finish)
             prefix = "audio/" if kind == "audio" else "image/"
             if source.startswith(("base64://", f"data:{prefix}")):
-                await media_io(
-                    destination.write_bytes,
-                    bounded._decode_inline(source, media_prefix=prefix).content,
-                )
-                return
+                media = await media_io(partial(self._decode_inline, source, media_prefix=prefix))
+                return await media_io(output.write_media, media)
             active = gateway or self._gateway
             lookup = source or reference.platform_file_id
             if not lookup or active is None:
                 raise MediaResolutionError("resource_unavailable", "附件缺少可下载地址")
-            source = await bounded._platform_file(active, lookup, kind)
+            source = await self._platform_file(active, lookup, kind)
+        return await self._write_platform_file(source, output)
+
+    async def _write_platform_file(
+        self, source: PlatformMediaFile, output: _OriginalWriter
+    ) -> StagedMedia:
         if source.content is not None:
-            media = await bounded._read_platform_file(source)
-            await media_io(destination.write_bytes, media.content)
-        elif source.chunks is not None:
-            total = 0
-            output = await media_io(destination.open, "wb")
-            try:
-                async with aclosing(source.chunks()) as chunks:
-                    async for chunk in chunks:
-                        total += len(chunk)
-                        if max_download_bytes is not None and total > max_download_bytes:
-                            raise MediaResolutionError("too_large", "媒体超过允许的下载大小")
-                        await media_io(output.write, chunk)
-            finally:
-                await media_io(output.close)
-            if not total:
+            media = await self._read_platform_file(source)
+            return await media_io(output.write_media, media)
+        if source.chunks is not None:
+            async with aclosing(source.chunks()) as chunks:
+                async for chunk in chunks:
+                    if (
+                        self._max_download_bytes is not None
+                        and output.size + len(chunk) > self._max_download_bytes
+                    ):
+                        raise MediaResolutionError("too_large", "媒体超过允许的下载大小")
+                    await media_io(output.write, chunk)
+            if not output.size:
                 raise MediaResolutionError("empty_media", "平台媒体为空")
         elif source.url is not None:
-            await bounded._download_with_redirects(source.url, destination=destination)
+            await self._download_with_redirects(source.url, output=output)
         else:
             raise MediaResolutionError("resource_unavailable", "附件缺少可下载资源")
+        return await media_io(output.finish)
 
     async def _download(self, raw_url: str) -> DownloadedMedia:
         try:
@@ -344,7 +450,7 @@ class MediaResolver:
             raise MediaResolutionError("timeout", "图片资源下载超时") from exc
 
     async def _download_with_redirects(  # noqa: C901, PLR0912
-        self, raw_url: str, *, destination: Path | None = None
+        self, raw_url: str, *, output: _OriginalWriter | None = None
     ) -> DownloadedMedia | None:
         current = raw_url
         for redirect_count in range(self._max_redirects + 1):
@@ -388,18 +494,17 @@ class MediaResolver:
                         raise MediaResolutionError("too_large", "图片超过允许的下载大小")
                     content = bytearray()
                     byte_count = 0
-                    with destination.open("wb") if destination else nullcontext() as output:
-                        async for chunk in response.aiter_bytes(chunk_size=65536):
-                            byte_count += len(chunk)
-                            if (
-                                self._max_download_bytes is not None
-                                and byte_count > self._max_download_bytes
-                            ):
-                                raise MediaResolutionError("too_large", "媒体超过允许的下载大小")
-                            if output is not None:
-                                await media_io(output.write, chunk)
-                            else:
-                                content.extend(chunk)
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        byte_count += len(chunk)
+                        if (
+                            self._max_download_bytes is not None
+                            and byte_count > self._max_download_bytes
+                        ):
+                            raise MediaResolutionError("too_large", "媒体超过允许的下载大小")
+                        if output is not None:
+                            await media_io(output.write, chunk)
+                        else:
+                            content.extend(chunk)
             except MediaResolutionError:
                 raise
             except httpx.TimeoutException as exc:
@@ -408,7 +513,7 @@ class MediaResolver:
                 raise MediaResolutionError("download_failed", "无法连接图片资源") from exc
             if not byte_count:
                 raise MediaResolutionError("empty_media", "图片资源为空")
-            if destination is not None:
+            if output is not None:
                 return None
             return _downloaded(bytes(content), response.headers.get("Content-Type"))
         raise MediaResolutionError("redirect_rejected", "图片下载重定向次数过多")
@@ -575,6 +680,16 @@ def _downloaded(content: bytes, content_type: str | None) -> DownloadedMedia:
     )
 
 
+def _local_chunks(path: Path, maximum: int | None) -> Iterator[bytes]:
+    with path.open("rb") as stream:
+        size = 0
+        while chunk := stream.read(65536):
+            size += len(chunk)
+            if maximum is not None and size > maximum:
+                raise MediaResolutionError("too_large", "附件超过读取预算")
+            yield chunk
+
+
 def read_local_media(
     source: tuple[Path, str], maximum: int | None, destination: Path | None = None
 ) -> DownloadedMedia:
@@ -583,21 +698,14 @@ def read_local_media(
     digest = hashlib.sha256()
     size = 0
     content = bytearray()
-    with path.open("rb") as stream:
-        output = destination.open("wb") if destination is not None else None
-        try:
-            while chunk := stream.read(65536):
-                size += len(chunk)
-                if maximum is not None and size > maximum:
-                    raise MediaResolutionError("too_large", "附件超过读取预算")
-                digest.update(chunk)
-                if output is None:
-                    content.extend(chunk)
-                else:
-                    output.write(chunk)
-        finally:
-            if output is not None:
-                output.close()
+    with destination.open("wb") if destination else nullcontext() as output:
+        for chunk in _local_chunks(path, maximum):
+            size += len(chunk)
+            digest.update(chunk)
+            if output is None:
+                content.extend(chunk)
+            else:
+                output.write(chunk)
     if digest.hexdigest() != expected:
         raise MediaResolutionError("attachment_changed", "附件内容已变化")
     return DownloadedMedia(

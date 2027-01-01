@@ -620,9 +620,9 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
             prepared_forget = await app.people.prepare_person_forget(
                 person_forgotten, session=reader
             )
-        assert prepared_forget is not None
-        async with database.immediate_session() as writer:
-            await app.people.apply_person_forget(writer, prepared_forget)
+            assert prepared_forget is not None
+            async with database.immediate_session(snapshot=reader) as writer:
+                await app.people.apply_person_forget(writer, prepared_forget)
         replayed_ids.clear()
 
         # Simulate disconnect at T - 60s

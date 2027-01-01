@@ -46,6 +46,7 @@ class ProfileCommandHandler:
         """The person's own ``/ai preference``; a refusal is ordinary reply text here."""
         try:
             parsed = parse(f"preference {argument}")
+            parsed.check_audience(group=actor.space_id is not None)
             return await self.run_preference(
                 actor, parsed.command.name, parsed.argument, admin=False, prefix="/ai "
             )
@@ -108,9 +109,6 @@ class ProfileCommandHandler:
     ) -> str:
         if argument:
             return "该命令不接受参数，只能查看发送者本人。"
-        aliases = await self._people.aliases(person_id=message.person_id)
-        memory_count = await self._memories.count_person(person_id=message.person_id)
-        membership_count = await self._people.membership_count(person_id=message.person_id)
         lines = [
             f"Person：{message.person_id}",
             f"当前平台：{message.platform}；账号：{profile.user_id}",
@@ -123,10 +121,13 @@ class ProfileCommandHandler:
                     f"当前群：{profile.group_id}",
                 ]
             )
-        else:
-            lines.append("当前场景：私聊")
+            return "\n".join(lines)
+        aliases = await self._people.aliases(person_id=message.person_id)
+        memory_count = await self._memories.count_person(person_id=message.person_id)
+        membership_count = await self._people.membership_count(person_id=message.person_id)
         lines.extend(
             [
+                "当前场景：私聊",
                 f"已知别名：{'、'.join(aliases) if aliases else '无'}",
                 f"个人记忆数：{memory_count}",
                 f"群成员关系数：{membership_count}",

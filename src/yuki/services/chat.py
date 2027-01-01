@@ -1365,16 +1365,25 @@ class ChatService:
         self, snapshot: ConversationTurnSnapshot, *, actor_person_id: str | None = None
     ) -> bool:
         control = current_work_control.get()
-        # Accepted Work and scheduled occurrences are not superseded by later
-        # user input; their generation still fences them.
-        current = await self._conversation_scopes.generation_matches(
+        # A shared generation survives erasure. Verify the specific Work still
+        # exists and recheck its selected sources on a change, including inside
+        # the effect permit after an already paid model response returns.
+        current = control.current if control is not None else None
+        revision = await self._conversation_scopes.turn_source_revision(
             snapshot.conversation_id,
             snapshot.generation,
             actor_person_id=actor_person_id,
+            work_id=current["id"] if current is not None else None,
         )
-        return current and (
-            (control is not None and control.current is not None)
-            or snapshot.automation_run_id is not None
+        if revision is None:
+            return False
+        if control is not None and current is not None:
+            session = control.session
+            if session and session.source_guard and session.source_revision != revision:
+                return await session.source_guard.check(control)
+            return True
+        return (
+            snapshot.automation_run_id is not None
             or snapshot.proactive_turn_id is not None
             or self._turn_coordinator.version_matches(
                 snapshot.scope_key,

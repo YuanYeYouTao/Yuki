@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncGenerator, Mapping
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 from urllib.parse import quote
 
 import httpx
@@ -14,6 +14,7 @@ import httpx
 from yuki.domain.messages import InboundMessage
 from yuki.gateway.media import MediaKind, MediaResolutionError, PlatformMediaFile
 from yuki.gateway.provider import GatewayConnectionProfile
+from yuki.gateway.providers.multipart import MultipartUpload
 from yuki.gateway.social import PlatformSocialOperations, TransportTarget
 
 
@@ -81,7 +82,7 @@ class FeishuClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
-        files: Mapping[str, tuple[str, bytes, str]] | None = None,
+        files: Mapping[str, tuple[str, bytes | BinaryIO, str]] | None = None,
         token: str | None = None,
         uncertain: bool,
     ) -> dict[str, Any]:
@@ -92,7 +93,7 @@ class FeishuClient:
                     method, self.domain + path, params=params, json=json, headers=headers
                 )
             else:
-                response = await self._client.request(
+                request = self._client.build_request(
                     method,
                     self.domain + path,
                     params=params,
@@ -100,6 +101,8 @@ class FeishuClient:
                     files=files,
                     headers=headers,
                 )
+                request.stream = MultipartUpload(request)
+                response = await self._client.send(request)
         except httpx.RequestError:
             raise FeishuAPIError("feishu_transport_unknown", uncertain=uncertain) from None
         try:
@@ -148,7 +151,7 @@ class FeishuClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
-        files: Mapping[str, tuple[str, bytes, str]] | None = None,
+        files: Mapping[str, tuple[str, bytes | BinaryIO, str]] | None = None,
     ) -> dict[str, Any]:
         """One authenticated API attempt; writes are never refreshed and replayed."""
         token = await self._access_token()

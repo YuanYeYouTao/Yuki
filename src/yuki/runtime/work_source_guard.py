@@ -14,6 +14,7 @@ from sqlalchemy import Row, and_, func, or_, select
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.observations import validate_observations
 from yuki.conversation.ordinary_admission import identity_allowed_condition
+from yuki.conversation.projections import current_checkpoint_query
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.execution_trace.phases import model_detail
@@ -302,6 +303,22 @@ class WorkSourceGuard:
                         observation_versions.get(key) == value for key, value in observation_sources
                     )
                 )
+                # The raw event list starts *after* the public checkpoint. Its
+                # frozen summary alone cannot prove the covered sources survived
+                # erasure. The projection trigger retires a covered checkpoint
+                # while keeping one touched only by changes beyond its coverage.
+                if (
+                    not reused
+                    and version.selected_summary_text
+                    and source.prompt_source_revision != version.prompt_source_revision
+                ):
+                    checkpoint = await session.scalar(current_checkpoint_query(source.id))
+                    if (
+                        checkpoint is None
+                        or checkpoint.selected_summary_text != version.selected_summary_text
+                        or checkpoint.selected_summary_coverage != version.selected_summary_coverage
+                    ):
+                        return False
                 visible_ids = (
                     verified.visible_ids
                     if reused and verified is not None

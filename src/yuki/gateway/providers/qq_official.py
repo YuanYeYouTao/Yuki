@@ -7,14 +7,18 @@ endpoint, API bases and refusal codes below are what its QQ official channel use
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import shutil
 import time
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import httpx
 
 from yuki.domain.messages import InboundMessage
 from yuki.gateway.provider import GatewayConnectionProfile
 from yuki.gateway.social import PlatformSocialOperations, TransportTarget
+from yuki.media.io import media_io
 
 if TYPE_CHECKING:
     from yuki.persistence.database import Database
@@ -161,16 +165,32 @@ class QQOfficialClient:
     async def gateway_url(self) -> str:
         return str((await self.call("GET", "/gateway"))["url"])
 
-    async def put_part(self, url: str, chunk: bytes) -> None:
+    async def put_part(self, url: str, stream: BinaryIO, size: int) -> str:
         """Presigned storage URLs carry their own signature, never the Bot token."""
+        digest = hashlib.md5(usedforsecurity=False)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            remaining = size
+            while remaining > 0:
+                limit = min(remaining, shutil.COPY_BUFSIZE)  # type: ignore[attr-defined]
+                chunk = await media_io(stream.read, limit)
+                if not chunk:
+                    raise QQOfficialAPIError("qq_official_upload_truncated")
+                digest.update(chunk)
+                remaining -= len(chunk)
+                yield chunk
+
         try:
-            response = await self._client.put(url, content=chunk)
+            response = await self._client.put(
+                url, headers={"Content-Length": str(size)}, content=chunks()
+            )
         except httpx.RequestError:
             raise QQOfficialAPIError("qq_official_upload_unreachable") from None
         if response.is_error:
             raise QQOfficialAPIError(
                 "qq_official_upload_rejected", status_code=response.status_code
             )
+        return digest.hexdigest()
 
     async def close(self) -> None:
         if self._owns_client:

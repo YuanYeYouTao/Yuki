@@ -39,6 +39,7 @@ from yuki.runtime.work_journal import (
     JournalSnapshot,
     JournalUnavailable,
     WorkJournal,
+    admission_action,
     decode_transcript,
     encode_transcript,
 )
@@ -965,13 +966,7 @@ class WorkSession:
         if self.control.lease.work_id or checkpoint.get("admission") == "host_execution":
             return
         for index, call in enumerate(calls):
-            if call["name"] not in {"manage_task", "task_control"}:
-                continue
-            try:
-                args = json.loads(call.get("arguments", ""))
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(args, dict) or args.get("action") not in {"start", "accept"}:
+            if admission_action(call) is None:
                 continue
             key = direct_operation_id(chain, sequence, call["id"])
             if checkpoint.get("admission_call") == key and self.uses_recovery_transcript:
@@ -1137,7 +1132,10 @@ class WorkSession:
             or outcome.get("side_effecting") is not False
             or outcome.get("tool") != call["name"]
             or outcome.get("readonly_call_signature")
-            != readonly_call_signature(call["name"], call.get("arguments", ""))
+            != (
+                call.get("readonly_call_signature")
+                or readonly_call_signature(call["name"], call.get("arguments", ""))
+            )
         ):
             raise JournalUnavailable("work_readonly_reuse_corrupt")
         return key

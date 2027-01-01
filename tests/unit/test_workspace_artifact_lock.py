@@ -206,59 +206,70 @@ def test_failed_publish_releases_the_lock_and_keeps_a_renamed_blob(tmp_path, mon
     sys.platform != "linux" or os.geteuid() != 0, reason="Actual Linux dual UID requires root"
 )
 def test_manager_first_lock_and_installer_keep_bot_access_and_inode():
+    """Compose starts Manager as root in the Bot group. Only the directory changes owner."""
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory(prefix="yuki-artifact-dual-uid-", dir="/tmp") as directory:
         root = Path(directory)
-        os.chown(root, 10001, 10001)
-        os.chmod(root, 0o700)
         script = """
 import os, sys
 from pathlib import Path
+sys.path.insert(0, sys.argv[3])
+from yuki.sandbox.deployment_check import _artifact_lock_writable
 from yuki.workspace.artifact_lock import ArtifactRootLock
+root = Path(sys.argv[1])
+os.setgroups([])
 os.setgid(10001)
-os.umask(0o007)
 if sys.argv[2] == 'bot':
     os.setuid(10001)
-lock = ArtifactRootLock(Path(sys.argv[1]))
+    assert _artifact_lock_writable(root)
+else:
+    os.umask(0o007)
+lock = ArtifactRootLock(root)
 held = lock.acquire(exclusive=False)
-print('locked', flush=True)
+info = os.fstat(held)
+print(info.st_dev, info.st_ino, flush=True)
 sys.stdin.readline()
 lock.release(held)
 """
         manager = subprocess.Popen(
-            [sys.executable, "-c", script, str(root), "manager"],
+            [sys.executable, "-c", script, str(root), "manager", str(_SRC)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
         )
         bot = None
         try:
-            assert manager.stdout.readline().strip() == "locked"
+            held = manager.stdout.readline().strip()
             path = root / ".artifact.lock"
             before = path.stat()
-            assert before.st_gid == 10001 and before.st_mode & 0o777 == 0o660
-            # Run the actual installer snippet over an already-held inode.
-            installer = (_SRC.parent / "deploy/sandbox/install-manager.sh").read_text()
-            snippet = installer.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
-            subprocess.run([sys.executable, "-c", snippet, str(root)], check=True)
+            assert held == f"{before.st_dev} {before.st_ino}"
+            assert (before.st_uid, before.st_gid) == (0, 10001)
+            assert before.st_mode & 0o777 == 0o660
+            # scripts/start.sh changes /app/workspace itself, never an existing lock.
+            os.chown(root, 10001, 10001)
             bot = subprocess.Popen(
-                [sys.executable, "-c", script, str(root), "bot"],
+                [sys.executable, "-c", script, str(root), "bot", str(_SRC)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
             )
-            assert bot.stdout.readline().strip() == "locked"
+            assert bot.stdout.readline().strip() == held
             after = path.stat()
             assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
-            assert after.st_uid == 10001 and after.st_gid == 10001
+            assert (after.st_uid, after.st_gid) == (before.st_uid, before.st_gid)
+            # The Bot alone must still block cleanup after Manager exits.
+            manager.communicate("release\n", timeout=3)
+            assert manager.returncode == 0
             with pytest.raises(ArtifactLockBusy):
                 ArtifactRootLock(root).acquire(exclusive=True, wait=False)
         finally:
             for child in (bot, manager):
-                if child is not None:
+                if child is not None and child.returncode is None:
                     child.communicate("release\n", timeout=3)
                     assert child.returncode == 0
+        lock = ArtifactRootLock(root)
+        lock.release(lock.acquire(exclusive=True, wait=False))
 
 
 def test_cleanup_only_consumes_the_pending_batch(tmp_path, monkeypatch):

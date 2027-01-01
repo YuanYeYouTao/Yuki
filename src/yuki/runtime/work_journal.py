@@ -165,6 +165,21 @@ class JournalSnapshot:
     interrupted_dispatch: bool = False
 
 
+def admission_action(call: dict[str, Any]) -> str | None:
+    """Resolve current and legacy start calls, including a retired chain's audit fact."""
+    if call["name"] not in {"manage_task", "task_control"}:
+        return None
+    action = call.get("admission_action")
+    if action is None:
+        try:
+            arguments = json.loads(call.get("arguments", ""))
+        except (TypeError, ValueError):
+            return None
+        if isinstance(arguments, dict):
+            action = arguments.get("action")
+    return action if isinstance(action, str) and action in {"start", "accept"} else None
+
+
 def _requires_settlement(payload: dict[str, Any]) -> bool:
     """An incompatible transcript may settle old calls, never start a new request."""
     metadata = payload["metadata"]
@@ -279,6 +294,8 @@ class WorkJournal:
             payload = await self.objects.hydrate(json.loads(result["payload_json"]))
             if not isinstance(payload, dict) or not isinstance(payload.get("metadata", {}), dict):
                 raise ValueError("invalid_work_journal_metadata")
+            retired = payload.get("format") == "source_changed"
+            source_changed = source_changed or retired
             file_media = set(payload.get("file_media", []))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             # A failed read of a dispatched record has no evidence distinguishing
@@ -330,18 +347,22 @@ class WorkJournal:
                 )
             ):
                 raise JournalUnavailable("work_journal_corrupt")
-            pending_calls = tuple(
-                {
-                    "id": call["id"],
-                    "name": call["name"],
-                    "arguments": call.get("arguments", ""),
-                    **(
-                        {"readonly_result_key": call["readonly_result_key"]}
-                        if "readonly_result_key" in call
-                        else {}
-                    ),
-                }
-                for call in raw_pending
+            pending_calls = (
+                tuple(raw_pending)
+                if retired
+                else tuple(
+                    {
+                        "id": call["id"],
+                        "name": call["name"],
+                        "arguments": call.get("arguments", ""),
+                        **(
+                            {"readonly_result_key": call["readonly_result_key"]}
+                            if "readonly_result_key" in call
+                            else {}
+                        ),
+                    }
+                    for call in raw_pending
+                )
             )
         progress = payload["metadata"].get("progress", {})
         progress = progress if isinstance(progress, dict) else {}

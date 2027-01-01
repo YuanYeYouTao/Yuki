@@ -319,7 +319,9 @@ def recovery_stack(database, env, harness, settings):
     return monitor, catchup
 
 
-async def test_failed_peer_history_keeps_gap_without_blocking_others(database, tmp_path, trace):
+async def test_failed_peer_history_keeps_gap_without_blocking_others(
+    database, tmp_path, trace, caplog
+):
     """Failed reads must neither advance the window nor block or replay a ready peer."""
     blocked = {10002, 1003}
     provider = scene.ScriptedProvider(
@@ -348,11 +350,13 @@ async def test_failed_peer_history_keeps_gap_without_blocking_others(database, t
                 if not pending:
                     entered.set()
                 await release.wait()
-                raise ActionFailed(status="failed", retcode=100)
+                if peer == 1003:
+                    return {"messages": "unreadable-private-page"}
+                raise ActionFailed(status="failed", retcode=100, wording="private-platform-error")
             if peer == history[0]["user_id"]:
                 await entered.wait()
                 return list(history)
-            return [missed] if peer == missed["user_id"] else []
+            return [missed] if peer == missed["user_id"] else {"data": {"messages": []}}
         result = await original(name, **params)
         if name == "send_private_msg":
             answered.set()
@@ -395,6 +399,18 @@ async def test_failed_peer_history_keeps_gap_without_blocking_others(database, t
         models=len(provider.entered) - prior_models,
         replies=len(scene._private_sends(env)) - prior_sends,
     )
+    failures = [r.getMessage() for r in caplog.records if "onebot_catchup_fetch_failed" in r.msg]
+    assert len(failures) == 4
+    assert all(
+        "private-platform-error" not in line
+        and "unreadable-private-page" not in line
+        and "target=10002" not in line
+        and "target=1003" not in line
+        for line in failures
+    )
+    trace["rejected"] = sum("retcode=100" in line for line in failures)
+    trace["malformed"] = sum("invalid_history" in line for line in failures)
+    assert trace["rejected"] == trace["malformed"] == 2
     assert trace["answered_while_blocked"]
     assert trace["original_gap_retained"] and trace["released_on_success"]
     assert trace["errors"] == [2, 2, 0, 0]

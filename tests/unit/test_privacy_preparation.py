@@ -83,8 +83,8 @@ async def test_forget_preserves_unknown_commit_instead_of_repreparing_as_source_
     failure = PrivacyPreparationChanged()
 
     @asynccontextmanager
-    async def lose_ack():
-        async with original_writer() as writer:
+    async def lose_ack(**kwargs):
+        async with original_writer(**kwargs) as writer:
             commit = writer.commit
 
             async def commit_then_lose_ack():
@@ -204,8 +204,8 @@ async def test_prepared_forget_rejects_actual_new_sources_before_dml(database, c
     sql_event.listen(database.engine.sync_engine, "before_cursor_execute", inspect)
     try:
         with pytest.raises(PrivacyPreparationChanged):
-            async with database.immediate_session() as writer:
-                await repository.apply_person_forget(writer, prepared)
+            async with database.read_session() as reader:
+                await repository.verify_person_forget(reader, prepared)
     finally:
         sql_event.remove(database.engine.sync_engine, "before_cursor_execute", inspect)
     assert not writes

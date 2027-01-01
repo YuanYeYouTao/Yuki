@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 from dataclasses import replace
-from typing import Any, cast
+from io import BytesIO
+from typing import Any, BinaryIO, cast
 from urllib.parse import quote
 
 from yuki.domain.conversations import ConversationScope
@@ -38,6 +40,7 @@ from yuki.gateway.social import (
     TransportReceipt,
     TransportTarget,
 )
+from yuki.media.io import media_io
 
 # 40054005: deduplicated by msg_seq; one more attempt with the next msg_seq passes.
 _DEDUPLICATED = 40054005
@@ -97,43 +100,53 @@ def _with_mentions(text: str, mentions: tuple[TransportMention, ...]) -> str:
     return "".join(pieces)
 
 
-def _digest(name: str, data: bytes) -> str:
-    return hashlib.new(name, data, usedforsecurity=False).hexdigest()
+def _upload_hashes(stream: BinaryIO) -> tuple[int, dict[str, str]]:
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha1 = hashlib.sha1(usedforsecurity=False)
+    head = hashlib.md5(usedforsecurity=False)
+    length = 0
+    while block := stream.read(shutil.COPY_BUFSIZE):  # type: ignore[attr-defined]
+        md5.update(block)
+        sha1.update(block)
+        if length < _MD5_HEAD:
+            head.update(block[: _MD5_HEAD - length])
+        length += len(block)
+    stream.seek(0)
+    return length, {"md5": md5.hexdigest(), "sha1": sha1.hexdigest(), "md5_10m": head.hexdigest()}
 
 
 async def _upload(client: QQOfficialClient, prefix: str, media: TransportMedia) -> str:
     """Chunked upload; a failure here means the message itself was never sent."""
-    data = media.content
+    stream = BytesIO(media.content) if isinstance(media.content, bytes) else media.content
     file_type = 1 if media.kind == "image" else 4
     try:
+        remaining, hashes = await media_io(_upload_hashes, stream)
         prepared = await client.call(
             "POST",
             prefix + "/upload_prepare",
             {
                 "file_type": file_type,
-                "file_size": str(len(data)),
+                "file_size": str(remaining),
                 "file_name": media.filename,
-                "md5": _digest("md5", data),
-                "sha1": _digest("sha1", data),
-                "md5_10m": _digest("md5", data[:_MD5_HEAD]),
+                **hashes,
             },
         )
-        offset = 0
         for part in sorted(prepared["parts"], key=lambda item: int(item["index"])):
-            size = int(part.get("block_size") or prepared["block_size"])
-            chunk = data[offset : offset + size]
-            offset += len(chunk)
-            await client.put_part(part["presigned_url"], chunk)
+            size = min(remaining, int(part.get("block_size") or prepared["block_size"]))
+            checksum = await client.put_part(part["presigned_url"], stream, size)
+            remaining -= size
             await client.call(
                 "POST",
                 prefix + "/upload_part_finish",
                 {
                     "upload_id": prepared["upload_id"],
                     "part_index": part["index"],
-                    "block_size": str(len(chunk)),
-                    "md5": _digest("md5", chunk),
+                    "block_size": str(size),
+                    "md5": checksum,
                 },
             )
+        if remaining:
+            raise QQOfficialAPIError("qq_official_upload_truncated")
         merged = await client.call(
             "POST",
             prefix + "/files",
@@ -144,6 +157,8 @@ async def _upload(client: QQOfficialClient, prefix: str, media: TransportMedia) 
                 "srv_send_msg": False,
             },
         )
+    except OSError as exc:
+        raise QQOfficialAPIError("qq_official_upload_failed") from exc
     except QQOfficialAPIError as exc:
         raise QQOfficialAPIError(
             "qq_official_upload_failed", status_code=exc.status_code, error_code=exc.error_code

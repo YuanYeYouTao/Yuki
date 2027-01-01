@@ -186,8 +186,9 @@ async def test_connection_cannot_prove_possession_on_another_platform(database):
 
 
 async def issued(handler, bot, account):
+    # Each issuance is a new platform message, even for the same account.
     reply = await handler.execute(
-        bot, _message(message_id=f"issue-{account}", user_id=account, text="/ai link")
+        bot, _message(message_id=str(uuid4()), user_id=account, text="/ai link")
     )
     return reply.removeprefix("绑定码：").split("（", 1)[0]
 

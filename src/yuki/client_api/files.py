@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import mimetypes
+import os
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from sqlalchemy import func, literal_column, or_, select, tuple_, union_all
 
@@ -22,6 +24,7 @@ from yuki.conversation.uploads import ConversationUploads, owned_upload
 from yuki.domain.messages import AttachmentKind, MessageAttachment
 from yuki.identity.db_models import IdentityBindingModel
 from yuki.identity.person_identity import person_family_condition
+from yuki.media.io import media_io
 from yuki.persistence.models import ChatEventArtifactRefModel, ChatEventModel
 from yuki.plugin_host.db_models import PluginNotificationOutboxModel
 from yuki.runtime.work_recovery_schema import deliveries
@@ -30,6 +33,20 @@ from yuki.social.db_models import SocialOperationModel
 from yuki.social.history_sources import history_delivery_predicates
 from yuki.time.formatting import utc_iso
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
+
+
+def _download_reader(stream: BinaryIO) -> tuple[int, Callable[[int], bytes]]:
+    """Path replacement leaves this FD valid. Never send a block edited in place."""
+    original = os.fstat(stream.fileno())
+
+    def read(size: int) -> bytes:
+        chunk = stream.read(size)
+        current = os.fstat(stream.fileno())
+        if current.st_mtime_ns != original.st_mtime_ns or current.st_size != original.st_size:
+            raise OSError("download_changed")
+        return chunk
+
+    return original.st_size, read
 
 
 class ClientFiles:
@@ -274,26 +291,39 @@ class ClientFiles:
             return source
 
     async def attachment(
-        self, principal: ClientPrincipal, conversation_id: str, event_id: int, index: int
-    ) -> tuple[dict[str, Any], bytes]:
+        self,
+        principal: ClientPrincipal,
+        conversation_id: str,
+        event_id: int,
+        index: int,
+        resources: ExitStack,
+    ) -> tuple[dict[str, Any], Callable[[int], bytes]]:
         source = await self._event_source(principal, conversation_id, event_id)
         try:
             item, path = await self.uploads.media.authorized_path(
                 event_id=event_id, attachment_index=index, expected_source_segments=source
             )
-            content = await asyncio.to_thread(path.read_bytes)
+
+            def open_original() -> tuple[Callable[[int], bytes], str, int]:
+                stream = resources.enter_context(path.open("rb"))
+                size, read = _download_reader(stream)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                stream.seek(0)
+                return read, digest, size
+
+            read, digest, size = await media_io(open_original)
         except (ConversationMediaError, OSError):
             raise ClientError("not_found") from None
-        digest = hashlib.sha256(content).hexdigest()
         if digest != item.content_sha256:
             raise ClientError("not_found")
         if await self._event_source(principal, conversation_id, event_id) != source:
             raise ClientError("not_found")
         return {
             "sha256": digest,
+            "size": size,
             "name": item.display_name or f"attachment-{index}",
             "expires_at": utc_iso(item.expires_at) if item.expires_at is not None else None,
-        }, content
+        }, read
 
     async def attachments(
         self, principal: ClientPrincipal, references: tuple[str, ...]
@@ -395,14 +425,20 @@ class ClientFiles:
         raise ClientError("not_found")
 
     async def artifact(
-        self, principal: ClientPrincipal, identity: str, version: str
-    ) -> tuple[dict[str, Any], bytes]:
+        self, principal: ClientPrincipal, identity: str, version: str, resources: ExitStack
+    ) -> tuple[dict[str, Any], Callable[[int], bytes]]:
         await self._authorized(principal, identity, version)
+
+        def open_artifact() -> tuple[dict[str, Any], Callable[[int], bytes]]:
+            metadata, stream = self.store.open_verified_blob(identity)
+            _size, read = _download_reader(resources.enter_context(stream))
+            return metadata, read
+
         try:
-            metadata, data = await asyncio.to_thread(self.store.read_bytes, identity)
+            metadata, read = await media_io(open_artifact)
         except (WorkspaceError, OSError):
             raise ClientError("not_found") from None
         if metadata["sha256"] != version or not metadata["immutable"]:
             raise ClientError("not_found")
         await self._authorized(principal, identity, version)
-        return metadata, data
+        return metadata, read

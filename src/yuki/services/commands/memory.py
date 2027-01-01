@@ -24,6 +24,7 @@ class MemoryCommands:
             parsed = parse(f"memory {argument}")
             if not admin and parsed.command.who != "self":
                 return f"该操作使用 /ai admin memory {parsed.command.name}。"
+            parsed.check_audience(group=actor.space_id is not None)
             line = f"{parsed.command.name} {parsed.argument}"
             return await self.run(actor, line, admin=admin, prefix="/ai ")
         except UsageProblem as exc:
@@ -51,8 +52,6 @@ class MemoryCommands:
         self, actor: AdminActor, argument: str, admin: bool, prefix: str
     ) -> str:
         if argument.startswith(("profile ", "resident ", "episodes ")):
-            if actor.space_id is not None:
-                raise CommandRefused("private_chat_required", "画像和记忆只在私聊里返回。")
             layer, action, *parts = argument.split()
             target, options = scoped_target(parts, actor.person_id, admin)
             return await profile_command(
@@ -121,8 +120,6 @@ class MemoryCommands:
     async def _list(
         self, actor: AdminActor, target: str, parts: list[str], *, admin: bool, prefix: str
     ) -> str:
-        if actor.space_id is not None:
-            raise CommandRefused("private_chat_required", "记忆只在私聊里返回。")
         everyone = parts[:1] == ["all"]
         if everyone and not admin:
             raise others_refused()

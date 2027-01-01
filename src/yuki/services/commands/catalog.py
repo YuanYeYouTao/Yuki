@@ -942,6 +942,13 @@ class Parsed:
     command: Command
     argument: str
 
+    def check_audience(self, *, group: bool) -> None:
+        if group and self.command.private:
+            name = written(self.family, self.command, "")
+            raise CommandRefused(
+                "private_chat_required", f"“{name}”的结果含私人内容，只在私聊里返回。"
+            )
+
 
 def parse(line: str) -> Parsed:
     """The registered command a line names, or a refusal that shows only what is close."""

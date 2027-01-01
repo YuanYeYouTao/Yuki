@@ -30,6 +30,7 @@ def canonical_schema_revision(root: Path | None = None) -> str:
 
 
 _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
+    "control_command_receipts": frozenset({"ingress_fingerprint"}),
     "memory_dream_runs": frozenset({"published_state_event_id", "published_at"}),
     "memory_episode_indexes": frozenset({"prompt_before_json"}),
     "memory_profiles": frozenset({"prompt_before_version"}),
