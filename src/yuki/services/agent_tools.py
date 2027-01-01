@@ -895,6 +895,7 @@ class AgentToolService:
                     social_view = (
                         receipt_view(social_result)
                         if name in {"send", "recall_message"}
+                        or (name == "interact" and "status" in social_result)
                         else members_view(social_result)
                         if name == "get_members"
                         else None

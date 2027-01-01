@@ -92,7 +92,7 @@ async def native_env(database, tmp_path):
             result = {"id": 80001, "is_bot": True, "username": "offline_yuki"}
         elif method == "getChatMember":
             result = {"status": "administrator", "user": {"id": params["user_id"]}}
-        elif method == "deleteMessage":
+        elif method in {"deleteMessage", "setMessageReaction"}:
             result = True
         elif method in {"sendMessage", "sendDocument", "sendPhoto"}:
             if method == failure.method:

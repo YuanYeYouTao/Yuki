@@ -1361,6 +1361,10 @@ class SocialService:
             from yuki.social.contacts import read_contacts
 
             return await read_contacts(self, args, context)
+        if name == "interact":
+            from yuki.social.interactions import interact
+
+            return await interact(self, args, context)
         if name == "recall_message":
             return await self._recall(args, context)
         if name != "send":
@@ -1639,6 +1643,8 @@ class SocialService:
                     "artifact": _attachment_snapshot(ledger_segments or ()),
                 }
                 if action == "send"
+                else {"route": self._route_payload(route), "interaction": params["interaction"]}
+                if action == "interact"
                 else None,
             )
         if action == "send" and receipt.prepared is not None:
@@ -1767,6 +1773,10 @@ class SocialService:
                         target_id=str(target.id),
                     )
                     await self._validate_reply_route(session, context, target, route)
+                    if action == "interact":
+                        from yuki.social.interactions import validate_subject
+
+                        await validate_subject(session, route, params)
                     readers = []
                     if (
                         reservation is not None
@@ -1989,7 +1999,7 @@ class SocialService:
             origin=context.origin,
             caused_by_event_id=relay_cause(context, route.conversation_id),
             source_event_id=context.trigger_event_id or context.caused_by_event_id,
-            reply_to_message_id=params["message"].reply_reference,
+            reply_to_message_id=params["message"].reply_reference if "message" in params else None,
             reply_to_event_id=reply_to_event_id,
             session=session,
             identity_binding_id=route.binding_id if target.kind == "person" else None,
@@ -2043,6 +2053,13 @@ class SocialService:
                             else item
                             for item in ledger_segments
                         )
+                elif action == "interact":
+                    await params["perform"](
+                        route.connection.bot,
+                        destination,
+                        params["subject"],
+                        params["interaction"].get("emoji", ""),
+                    )
                 elif action == "recall":
                     await operations.recall(route.connection.bot, destination, params["reference"])
                 else:
@@ -2163,7 +2180,7 @@ class SocialService:
             if not isinstance(exc, Exception):
                 raise
         else:
-            if appended is not None:
+            if appended is not None and action == "send":
                 await record_confirmed_delivery(
                     operation_id, appended.event.id, transport_seconds=transport_seconds
                 )
@@ -2176,7 +2193,12 @@ class SocialService:
         return await self._replay_receipt(args, context, prior)
 
     async def _replay_receipt(
-        self, args: dict[str, Any], context: SocialContext, prior: SocialReceipt | None
+        self,
+        args: dict[str, Any],
+        context: SocialContext,
+        prior: SocialReceipt | None,
+        *,
+        action: str = "send_message",
     ) -> dict[str, Any] | None:
         if prior is not None and prior.action == "send_message_sequence":
             from yuki.social.db_models import SocialOperationModel
@@ -2214,7 +2236,7 @@ class SocialService:
             source_turn_id=context.turn_id,
             tool_call_id=context.call_id,
             source_conversation_id=context.conversation_id,
-            action="send_message",
+            action=action,
             target=prior.target,
             payload=args,
         )
@@ -2297,12 +2319,14 @@ class SocialService:
         """Read the persisted internal event anchor; never infer it from transport data."""
         result = receipt.model_dump(mode="json")
         result.pop("platform_reference", None)
-        if receipt.prepared is not None and receipt.prepared.get("artifact"):
-            result.update(receipt.prepared["artifact"])
-        if receipt.prepared is not None and (
-            "parts" in receipt.prepared or "message" in receipt.prepared
-        ):
-            result["text_planned"] = bool(_prepared_parts(receipt.prepared)[0]["text"])
+        prepared = receipt.prepared or {}
+        if "interaction" in prepared:
+            result["interaction"] = prepared["interaction"]
+        if prepared.get("artifact"):
+            result.update(prepared["artifact"])
+        parts = _prepared_parts(prepared) if "parts" in prepared or "message" in prepared else ()
+        if parts:
+            result["text_planned"] = bool(parts[0]["text"])
         # Keep each physical receipt intact. The parent projects confirmed content
         # once, from all original anchors in one snapshot.
         if (
@@ -2311,12 +2335,8 @@ class SocialService:
             or receipt.action not in {"send_message", "send_file_caption"}
         ):
             return result
-        if receipt.prepared is not None and (
-            "parts" in receipt.prepared or "message" in receipt.prepared
-        ):
-            accounts = _mentioned_accounts(_prepared_parts(receipt.prepared))
-            if accounts:
-                result["mentioned_accounts"] = accounts
+        if accounts := _mentioned_accounts(parts):
+            result["mentioned_accounts"] = accounts
         result["delivered_text_available"] = False
         if receipt.event_id is None:
             # Historical receipts prove transport but have no authoritative ledger

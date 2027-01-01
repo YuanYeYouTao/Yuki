@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any, Protocol
+from uuid import uuid4
 
 from nonebot.adapters.onebot.v11 import (
     GroupMessageEvent,
@@ -15,6 +16,7 @@ from nonebot.adapters.onebot.v11 import (
     MessageSegment,
     PrivateMessageEvent,
 )
+from nonebot.adapters.onebot.v11.event import PokeNotifyEvent
 
 from yuki.adapters.onebot.card_parser import parse_card_segment
 from yuki.domain.conversations import ScopeType
@@ -394,6 +396,50 @@ _RECEIPT_ALIASES = {
     for family in _MESSAGE_TYPES
     for kind in family
 }
+
+
+def normalize_poke(
+    event: PokeNotifyEvent, *, ignored_bot_users: frozenset[str] = frozenset()
+) -> InboundMessage | None:
+    """SnowLuma's private user_id is the peer. The sender may be our own echo."""
+    fields = event.model_dump()
+    private = event.group_id is None
+    # A peer alone does not establish who initiated a private interaction.
+    if private and fields.get("sender_id") is None:
+        return None
+    sender = str(fields["sender_id"] if private else event.user_id)
+    if sender == str(event.self_id):
+        return None
+    if private and (sender != str(event.user_id) or event.target_id != event.self_id):
+        return None
+    data = {
+        "action": "poke",
+        "target_user_id": str(event.target_id),
+        "to_yuki": event.target_id == event.self_id,
+        **{
+            name: fields[key]
+            for name, key in (
+                ("description", "action"),
+                ("suffix", "suffix"),
+                ("image_url", "action_img_url"),
+            )
+            if fields.get(key)
+        },
+    }
+    return InboundMessage(
+        # A notice has neither a QQ message number nor a unique sequence. One
+        # receipt per actual arrival, including identical same-second actions.
+        ingress_key=str(uuid4()),
+        native_message_id=None,
+        event_type="notice:notify:poke",
+        scope_type=ScopeType.PRIVATE if private else ScopeType.GROUP,
+        sender=SenderIdentity(sender, is_bot=sender in ignored_bot_users),
+        bot_user_id=str(event.self_id),
+        group_id=None if private else str(event.group_id),
+        text="",
+        interaction=data,
+        occurred_at=datetime.fromtimestamp(event.time, UTC),
+    )
 
 
 def normalize_event(

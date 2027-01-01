@@ -250,7 +250,9 @@ sources 提供可读会话名与目录，结果跨多个会话时事件才带 co
 `/ai new` 的 starts_after 只限制自动上下文，不限制显式查找永久原记录；原 generation 失效仍停止旧执行。
 结果标明 coverage=observed，不冒充完整平台历史；平台离线不阻止账本读取。
 
-默认模型已退役任意 OneBot action 与戳一戳。原始 segments、历史真实工具结果、已付请求和
+`interact` 的声明在所有入口固定，`list` 只读原会话实际连接的动作说明。私聊 poke 沿当前对端，群聊 poke 使用 get_members 返回的 assignment_id，先查本群原始观察和归属，向平台核实成员，派发时复核当前资格。react 使用当前会话内部事件 ID，按平台引用命名空间取得原消息。插件按所在入口核发送权。动作与普通发言、图库表情有独立语义，成功沿 Social 原操作写入结构段，确认未知不重派。
+
+默认模型不执行任意 OneBot action。历史 poke_person 由原回执承载。原始 segments、历史真实工具结果、已付请求和
 旧回执保留，不因退役重写冻结内容或重派旧调用。新 read call 经当前授权读取事实，不以另一
 call 的同参结果代替。原 call 和历史 readonly alias 仍读自己的真实持久回执，不增加缓存失效总线。
 
@@ -305,7 +307,7 @@ SocialOperation 的 source_conversation_id 仍是原主会话。明确发往另�
 
 [合同版本与 revision](../../src/yuki/services/main_agent_contract.py) 由声明代码维护。内置工具按领域列出，实际部署还受联网配置和已批准插件影响。
 
-会话 `send`、`recall_message`、`read_chat`、`find_contacts`、`get_members`，
+会话 `send`、`interact`、`recall_message`、`read_chat`、`find_contacts`、`get_members`，
 记忆 `search_memory`、`save_memory`、`edit_memory`、`set_short_note`；网络 `web_search`、`read_webpage`；
 文件 `view_file`、`copy_file`、`read_result`；[画图](drawing.md) `draw`；电脑 `run_command`、`read_command`、`control_command`、
 `get_environment`、`computer`、`browser`；工作 `get_tasks`、`manage_task`、`start_subtask`、`message_task`、`wait`；安排

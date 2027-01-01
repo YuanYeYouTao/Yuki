@@ -122,7 +122,8 @@ class MainAgentContract:
                         #     two coding-agent tools are retired without successor.
                         # 41: Code Mode retired; one direct declaration (#573).
                         # 42: yuki, draw and private command inputs (#955, #956, #959).
-                        "version": 42,
+                        # 43: current-entry interactions and explicit Space waits.
+                        "version": 43,
                         "plugin_contracts": self.plugin_contracts,
                         "tools": [
                             {

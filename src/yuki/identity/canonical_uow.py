@@ -99,6 +99,8 @@ class InboundPreparation:
 
 def _inbound_segments(message: InboundMessage, admitted: IngressPreAdmit) -> list[dict[str, Any]]:
     segments = list(snapshot_mention_segments(message.segments, message.mentions))
+    if message.interaction is not None:
+        segments.append({"type": "interaction", "data": message.interaction})
     segments.append(
         {
             "type": "yuki_context",

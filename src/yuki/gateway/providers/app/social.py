@@ -4,6 +4,7 @@ from yuki.domain.conversations import ConversationScope
 from yuki.gateway.registry import RegistryClosed
 from yuki.gateway.social import (
     ForwardNode,
+    NativeInteraction,
     TransportMention,
     TransportMessage,
     TransportReceipt,
@@ -13,6 +14,9 @@ from yuki.social.models import SocialError
 
 
 class AppSocialOperations:
+    def interactions(self, kind: str) -> dict[str, NativeInteraction]:
+        return {}
+
     def native_reference_namespace(self, *, account_id: str, scope: ConversationScope) -> None:
         return None
 

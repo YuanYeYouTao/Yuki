@@ -293,12 +293,16 @@ SOCIAL_ERROR_MESSAGES = {
     "forward_read_failed": "平台没有返回这份合并转发的内容",
     "forward_locator_missing": "这条转发缺少平台定位信息，无法读取",
     "invalid_cursor": "cursor 必须原样使用上一页返回的 next_cursor",
+    "member_assignment_required": "群里戳人需要 get_members 返回的 assignment_id",
+    "member_unavailable": "当前归属或群成员身份不可用",
+    "interaction_unsupported": "当前入口不支持该互动，可用 interact(action=list) 查看",
+    "reaction_target_required": "给消息贴表情需要当前会话的 event_id 和平台支持的 emoji",
     "permission_denied": "当前执行没有该操作的权限",
 }
 
 
 def receipt_view(result: dict[str, Any]) -> dict[str, Any]:
-    """A send or recall receipt as the model needs it: status and each planned part."""
+    """A Social operation receipt as the model needs it: status and each planned part."""
     # operation_id lets an unknown outcome be checked later with read_chat.
     view: dict[str, Any] = {
         "status": model_status(result.get("status")),
@@ -313,7 +317,14 @@ def receipt_view(result: dict[str, Any]) -> dict[str, Any]:
             for key in ("event_id", "error_category"):
                 if single.get(key) is not None:
                     view[key] = single[key]
-    for key in ("artifact_id", "error", "bindings", "unresolved_mentions", "mentioned_accounts"):
+    for key in (
+        "artifact_id",
+        "error",
+        "bindings",
+        "unresolved_mentions",
+        "mentioned_accounts",
+        "interaction",
+    ):
         if result.get(key):
             view[key] = result[key]
     sticker = result.get("emoji")
@@ -327,6 +338,7 @@ def members_view(result: dict[str, Any]) -> dict[str, Any]:
         {
             key: value
             for key, value in {
+                "assignment_id": item.get("assignment_id"),
                 "account_id": item.get("account_id"),
                 "reference": item.get("reference"),
                 "display_name": item.get("display_name"),

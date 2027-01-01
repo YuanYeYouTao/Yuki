@@ -14,6 +14,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from nonebot.adapters.onebot.v11 import ActionFailed
+from nonebot.exception import AdapterException
 
 from yuki.adapters.onebot.address import QQ_ADDRESS
 from yuki.adapters.onebot.lifecycle import process_onebot_monitor
@@ -23,6 +24,8 @@ from yuki.domain.conversations import ConversationScope
 from yuki.gateway.social import (
     ForwardNode,
     MembershipAddressUnavailable,
+    NativeGroup,
+    NativeInteraction,
     TransportEffectError,
     TransportMention,
     TransportMessage,
@@ -40,6 +43,54 @@ def _write_handoff(path: Path, content: bytes) -> None:
 
 
 class OneBotSocialOperations:
+    async def list_groups(self, handle: object) -> list[NativeGroup]:
+        try:
+            groups = await cast(Any, handle).call_api("get_group_list")
+        except AdapterException as exc:
+            raise RuntimeError("group_list_unavailable") from exc
+        if not isinstance(groups, list):
+            raise ValueError("invalid_group_list")
+        return [NativeGroup(str(group["group_id"]), group["group_name"]) for group in groups]
+
+    def interactions(self, kind: str) -> dict[str, NativeInteraction]:
+        actions = {
+            "poke": NativeInteraction(
+                "戳当前私聊对方"
+                if kind == "person"
+                else "戳群成员，使用 get_members 的 assignment_id",
+                self._poke,
+            )
+        }
+        # SnowLuma requires a real group message sequence to set an emoji like.
+        if kind == "space":
+            actions["react"] = NativeInteraction(
+                "贴表情，emoji 填 QQ 表情 ID 或单个 Unicode 表情", self._react
+            )
+        return actions
+
+    async def _poke(
+        self, handle: object, target: TransportTarget, account: str, _emoji: str
+    ) -> None:
+        params = {"user_id": int(account)}
+        if target.kind == "space":
+            params["group_id"] = int(target.external_id)
+        try:
+            await cast(Any, handle).call_api("send_poke", **params)
+        except ActionFailed as exc:
+            raise TransportEffectError("poke_rejected", uncertain=False) from exc
+
+    async def _react(
+        self, handle: object, target: TransportTarget, reference: str, emoji: str
+    ) -> None:
+        # The wire field is a decimal QQ face ID or Unicode scalar value.
+        code = str(ord(emoji)) if len(emoji) == 1 and not emoji.isdecimal() else emoji
+        try:
+            await cast(Any, handle).call_api(
+                "set_msg_emoji_like", message_id=reference, emoji_id=code, set=True
+            )
+        except ActionFailed as exc:
+            raise TransportEffectError("reaction_rejected", uncertain=False) from exc
+
     def native_reference_namespace(
         self, *, account_id: str, scope: ConversationScope
     ) -> tuple[str | None, ...]:

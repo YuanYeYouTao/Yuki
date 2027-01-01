@@ -10,6 +10,10 @@ Provider 提供真实连接资料、入站投影和 `PlatformSocialOperations`�
 
 已由原 Conversation/Presence 或明确主动路由选定的群发送不再预先查询 Bot 自身成员状态；成员查询不能证明实际可发言。Social 复用本次准备的目标和路由，短 writer 核验真实 Binding、Presence、连接与原 claim，平台网络在 writer 外执行，ACK 后原子保存出站事件与成功回执。多候选发现仍按真实成员资料消歧：平台明确答复不在群（OneBot `ActionFailed`、Telegram 400／403）才算非成员，超时、断连等没有答复的探测保持未知并上抛，不据此判路由不健康、不换账号；实际发送失败或结果未知不换账号补发。分条继续按原配置间隔顺序派发；读取 sequence 回执批量获取原操作和账本，保留来源、隐私及部分成功事实。
 
+原生群列表是可选的 `PlatformGroupDirectory` 读取能力。[OneBot](https://github.com/botuniverse/onebot-11/blob/master/api/public.md#get_group_list-获取群列表) 使用当前账号的 `get_group_list`。[飞书](https://open.feishu.cn/document/server-docs/group/chat/list)和 [Lark](https://open.larksuite.com/document/server-docs/group/chat/list) 通过当前应用的 `GET /open-apis/im/v1/chats` 按响应的 `page_token` 取页。其他接入未提供此列表时报告不支持。只有显式的[管理命令](control-plane-foundation.md#聊天中的管理)调用，不借机刷新接纳或发送路由。
+
+OneBot 群从启动名单或原生管理员启用入口首次登记。QQ 官方 Bot 首次收到可接纳群事件时登记启用，Telegram、飞书和 Lark 首次接到可接纳群消息时先确认机器人仍为成员再登记启用。已有绑定沿原开关处理。
+
 OneBot 成员探测只按原始 QQ 群号查询。登记为群名或无法原样表示为正整数群号的历史绑定，成员状态保持未知。连接变化时，批量核对跳过这些群的收发路由，保留原绑定和已有路由，继续检查其他群。单独核对该群时报告地址不可用。
 
 已确认发送的作者直接认原发送 Presence。账号在网络请求期间退役、换人或重新登记为 Yuki，均不改变原 ACK 的作者；重复原回执沿已入账事件读取，不重新推断或修写旧作者。SDK 原生私聊扩展在发送准备时保留原 Binding，确认后不再按账号查今日人物。原生入站只走 CanonicalIngress，读取账本的 Repository 不再提供按 QQ 号码写入的旧接口。
@@ -71,7 +75,11 @@ Telegram 使用 `sendChatAction(action=typing)`，保真实 chat 与 topic，每
 
 `read_chat` 读取当前获准的已入账永久账本，不受 `/ai new` 上下文起点或 App/ACP 来源门槛限制。不带 target 与筛选时读当前 Conversation，带筛选未给 target 时检索所有获准入口；Person/Space/Binding 对应多个入口时直接合查，around 按内部事件 ID 定位原 Conversation。结果给可读会话名的 sources 目录，跨会话时逐条带 conversation_id，不拼接自动上下文。`target.operation_id` 可读取原发送的真实出站会话和原回执锚点，但不能冒领其他来源的回执。`get_members` 返回已观察的成员账号，不代表完整平台名册。查询不隐式请求远端历史或刷新平台群名单；只有 around 锚点自身带合并转发时，沿其原接收连接的 `read_forward` 原生操作读取第一层（QQ/SnowLuma 的 `get_forward_msg`，其他 Provider 不声明 `forward_read`，见[工具内核](tool-kernel.md#合并转发读取)）。
 
-默认模型的任意 OneBot action、戳一戳和远端/raw 历史入口已退役。独立批准的 QQ SDK 传输扩展保留明确的 QQ 边界，不能替代通用发送出口。历史已执行工具和回执继续可读。
+原生互动由当前连接的 `interactions` 提供。SnowLuma 的 send_poke 支持群和私聊，set_msg_emoji_like 只支持能定位原始序号的群消息。Telegram 设置当前账号在目标消息上的表情。飞书和 Lark 按所属应用添加表情回应。其他连接保持实际可用范围。服务端确认只证明平台接受，没返回消息 ID 的动作不创建平台消息号。详见[工具内核](tool-kernel.md)。
+
+QQ 的 notify/poke 群通知从 user_id 取发起人，私聊区分对端 user_id 和发起人 sender_id。自发回流不再发起对话。每次没有平台序号的到达分配内部收件键，同秒两次不合并。事件保留原生目标、说明、后缀和可用的图片链接，正文、引用和提及保持为空。
+
+默认模型的任意 OneBot action 和远端/raw 历史入口已退役。独立批准的 QQ SDK 传输扩展保留明确的 QQ 边界，不能替代通用发送出口。历史已执行工具和回执继续可读。
 
 新 call 每次读取当前数据并核当前权限；同参不复用另一 call 的业务结果。纯向量、不可变媒体和原 call 的持久回执继续复用。内部 Work、子任务和自动化不要求在线网关或相同连接代数；真实平台操作才取得当前连接。
 

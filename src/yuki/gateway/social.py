@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from yuki.domain.conversations import ConversationScope
 
@@ -156,7 +157,32 @@ class MembershipAddressUnavailable(Exception):
     """The platform cannot address this membership query. Membership is unknown."""
 
 
+@dataclass(frozen=True, slots=True)
+class NativeInteraction:
+    """One supported operation, addressed to a resolved account or native message."""
+
+    description: str
+    perform: Callable[[object, TransportTarget, str, str], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGroup:
+    """One platform account's listing. A local Space is optional."""
+
+    external_space_id: str
+    name: str
+
+
+@runtime_checkable
+class PlatformGroupDirectory(Protocol):
+    """An optional native read, independent of probing membership or sending."""
+
+    async def list_groups(self, handle: object) -> list[NativeGroup]: ...
+
+
 class PlatformSocialOperations(Protocol):
+    def interactions(self, kind: str) -> dict[str, NativeInteraction]: ...
+
     def native_reference_namespace(
         self, *, account_id: str, scope: ConversationScope
     ) -> tuple[str | None, ...] | None:
