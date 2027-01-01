@@ -745,23 +745,14 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
             registry=app.gateway_registry,
             monitor=app.onebot_monitor,
             processor_provider=lambda: recorder,
-            settle_seconds=0.0,
             max_private_targets=1,
         )
         # H3: out-of-order cancel for old_bot must NOT cancel new_bot's scheduled catchup task
-        slow_catchup = OneBotReconnectCatchup(
-            database=database,
-            settings=app.settings,
-            registry=app.gateway_registry,
-            monitor=app.onebot_monitor,
-            processor_provider=lambda: recorder,
-            settle_seconds=5.0,
-        )
-        scheduled_task = slow_catchup.schedule(bot2, presence_id=presence_id)
+        scheduled_task = catchup.schedule(bot2, presence_id=presence_id)
         assert scheduled_task is not None
-        slow_catchup.cancel_for_presence(presence_id, bot=pre_bot)
+        catchup.cancel_for_presence(presence_id, bot=pre_bot)
         assert not scheduled_task.cancelled()
-        slow_catchup.cancel_for_presence(presence_id, bot=bot2)
+        catchup.cancel_for_presence(presence_id, bot=bot2)
         await asyncio.gather(scheduled_task, return_exceptions=True)
         assert scheduled_task.cancelled()
 
@@ -778,7 +769,8 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
 
         assert report1.targets_checked == 3  # two enabled, addressable groups and one peer
         assert app.onebot_monitor.disconnected_at("8000") == disconnect_time
-        assert replayed_ids == ["-305", "501"]
+        # Independent group and private histories have no shared ordering.
+        assert sorted(replayed_ids) == ["-305", "501"]
         assert report1.messages_replayed == 2
         assert report1.target_errors == 1
         assert report1.messages_skipped_duplicate >= 2
@@ -912,7 +904,6 @@ async def test_onebot_recovery_window_e2e(database, tmp_path, gap: str) -> None:
     now = datetime.now(UTC)
     monitor = app.onebot_monitor
     catchup = app.onebot_catchup
-    catchup._settle_seconds = 0
     history: list[dict[str, Any]] = []
     received: list[str] = []
 

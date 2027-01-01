@@ -47,7 +47,6 @@ from yuki.services.policies import CommandName, parse_message_command
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SETTLE_SECONDS = 2.0
 DEFAULT_CLOCK_SKEW_SECONDS = 30.0
 DEFAULT_HISTORY_COUNT = 20
 DEFAULT_MAX_PRIVATE_TARGETS = 50
@@ -195,7 +194,6 @@ class OneBotReconnectCatchup:
         registry: GatewayConnectionRegistry,
         monitor: OneBotConnectionMonitor,
         processor_provider: Any,
-        settle_seconds: float = DEFAULT_SETTLE_SECONDS,
         clock_skew_seconds: float = DEFAULT_CLOCK_SKEW_SECONDS,
         history_count: int = DEFAULT_HISTORY_COUNT,
         max_private_targets: int = DEFAULT_MAX_PRIVATE_TARGETS,
@@ -206,14 +204,19 @@ class OneBotReconnectCatchup:
         self._monitor = monitor
         self._processor_provider = processor_provider
         self._started_at = datetime.now(UTC)
-        self._settle_seconds = max(0.0, settle_seconds)
         self._clock_skew_seconds = max(0.0, clock_skew_seconds)
         self._history_count = max(1, history_count)
         self._max_private_targets = max(0, max_private_targets)
-        self._tasks: dict[str, tuple[object, asyncio.Task[CatchupReport]]] = {}
+        self._tasks: dict[
+            str, tuple[object, asyncio.Task[CatchupReport], asyncio.Event | None]
+        ] = {}
 
     def schedule(
-        self, bot: Bot, *, presence_id: str | None = None
+        self,
+        bot: Bot,
+        *,
+        presence_id: str | None = None,
+        routes_settled: asyncio.Event | None = None,
     ) -> asyncio.Task[CatchupReport] | None:
         """Recover only the Presence still attached to this exact handle."""
         if self._settings.onebot_reconnect_catchup_max_age_seconds <= 0:
@@ -230,12 +233,16 @@ class OneBotReconnectCatchup:
         self._monitor.begin_catchup(current.external_account_id)
         previous = self._tasks.get(presence_id)
         if previous is not None and not previous[1].done():
+            # An online notice can supersede a scan on the same socket
+            # before the connection hook has finished resolving group pins.
+            if previous[0] is bot and routes_settled is None:
+                routes_settled = previous[2]
             previous[1].cancel()
         task = asyncio.create_task(
-            self.run_for_connection(bot, presence_id=presence_id),
+            self.run_for_connection(bot, presence_id=presence_id, routes_settled=routes_settled),
             name=f"onebot-catchup:{presence_id}",
         )
-        self._tasks[presence_id] = (bot, task)
+        self._tasks[presence_id] = (bot, task, routes_settled)
 
         def _cleanup(finished: asyncio.Task[CatchupReport]) -> None:
             current = self._tasks.get(presence_id)
@@ -249,57 +256,65 @@ class OneBotReconnectCatchup:
         current = self._tasks.get(presence_id)
         if current is None:
             return
-        tracked_bot, task = current
+        tracked_bot, task, _ = current
         if bot is not None and tracked_bot is not bot:
             return
-        self._tasks.pop(presence_id, None)
         if not task.done():
             task.cancel()
 
     async def close(self) -> None:
-        tasks = [task for _bot, task in self._tasks.values()]
+        tasks = [task for _bot, task, _ in self._tasks.values()]
         self._tasks.clear()
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def run_for_connection(self, bot: Bot, *, presence_id: str) -> CatchupReport:
-        if self._settle_seconds > 0:
-            await asyncio.sleep(self._settle_seconds)
+    async def run_for_connection(
+        self, bot: Bot, *, presence_id: str, routes_settled: asyncio.Event | None = None
+    ) -> CatchupReport:
         self_id_info = self._validate_active_connection(bot, presence_id)
         if self_id_info is None:
             return CatchupReport(presence_id=presence_id)
         self_id_str, self_id_int = self_id_info
 
-        since, account_id, targets = await self._load_plan(presence_id, self_id_str)
-        if since is None or account_id is None or not targets:
+        since, account_id, peers = await self._load_plan(presence_id, self_id_str)
+        if since is None or account_id is None:
             self._monitor.complete_catchup(bot)
             return CatchupReport(presence_id=presence_id)
 
-        processor = self._processor_provider()
         counts = {"fetched": 0, "replayed": 0, "dup": 0, "filtered": 0, "errors": 0}
-        for target in targets:
-            if self._validate_active_connection(bot, presence_id) is None:
-                break
-            await self._process_target(
-                bot,
-                processor=processor,
-                presence_id=presence_id,
-                account_id=account_id,
-                self_id_str=self_id_str,
-                self_id_int=self_id_int,
-                since=since,
-                target=target,
-                counts=counts,
-            )
-        else:
-            if not counts["errors"]:
-                self._monitor.complete_catchup(bot)
+        # A target owns the order of its page. Neither a remote history RPC
+        # nor a full Main turn in another conversation is a prerequisite.
+        async with asyncio.TaskGroup() as batch:
+
+            def replay(target: _CatchupTarget) -> asyncio.Task[None]:
+                return batch.create_task(
+                    self._process_target(
+                        bot,
+                        processor=self._processor_provider(),
+                        presence_id=presence_id,
+                        account_id=account_id,
+                        self_id_str=self_id_str,
+                        self_id_int=self_id_int,
+                        since=since,
+                        target=target,
+                        counts=counts,
+                    )
+                )
+
+            pending = [replay(target) for target in peers]
+            if routes_settled is not None:
+                await routes_settled.wait()
+            if self._validate_active_connection(bot, presence_id) is not None:
+                pending.extend(replay(target) for target in await self._group_targets(presence_id))
+
+        if not counts["errors"] and not any(task.cancelled() for task in pending):
+            self._monitor.complete_catchup(bot)
 
         report = CatchupReport(
             presence_id=presence_id,
-            targets_checked=len(targets),
+            targets_checked=len(pending),
             messages_fetched=counts["fetched"],
             messages_replayed=counts["replayed"],
             messages_skipped_duplicate=counts["dup"],
@@ -382,6 +397,8 @@ class OneBotReconnectCatchup:
         target: _CatchupTarget,
         counts: dict[str, int],
     ) -> None:
+        if self._validate_active_connection(bot, presence_id) is None:
+            return
         items = await self._fetch_target_history(bot, target)
         if items is None:
             counts["errors"] += 1
@@ -392,6 +409,8 @@ class OneBotReconnectCatchup:
             else since
         )
         for raw in items:
+            if self._validate_active_connection(bot, presence_id) is None:
+                break
             counts["fetched"] += 1
             outcome = await self._replay_item(
                 bot,
@@ -495,46 +514,7 @@ class OneBotReconnectCatchup:
                 since = max(last_occurred - timedelta(seconds=self._clock_skew_seconds), earliest)
 
             targets: list[_CatchupTarget] = []
-            # 1. Enabled, non-paused QQ groups owned by this ingest Presence.
-            group_rows = (
-                await session.execute(
-                    select(
-                        SpaceBindingModel.id,
-                        SpaceBindingModel.external_space_id,
-                    )
-                    .join(
-                        SpaceBindingIngestRouteModel,
-                        SpaceBindingIngestRouteModel.space_binding_id == SpaceBindingModel.id,
-                    )
-                    .join(
-                        CanonicalSpaceModel,
-                        CanonicalSpaceModel.id == SpaceBindingModel.space_id,
-                    )
-                    .where(
-                        SpaceBindingModel.platform == "qq",
-                        SpaceBindingModel.external_space_id.regexp_match(QQ_ADDRESS),
-                        SpaceBindingModel.status == "active",
-                        CanonicalSpaceModel.enabled.is_(True),
-                        SpaceBindingIngestRouteModel.ingest_presence_id == presence_id,
-                        SpaceBindingIngestRouteModel.paused.is_(False),
-                    )
-                )
-            ).all()
-            seen_groups: set[str] = set()
-            for binding_id, external_group_id in group_rows:
-                if external_group_id in seen_groups:
-                    continue
-                seen_groups.add(external_group_id)
-                floor = await self._group_generation_floor(session, binding_id)
-                targets.append(
-                    _CatchupTarget(
-                        scope_type=ScopeType.GROUP,
-                        external_id=external_group_id,
-                        generation_floor=floor,
-                    )
-                )
-
-            # 2. Only addressable peers count toward the recent-chat limit for this Presence.
+            # Only addressable peers count toward the recent-chat limit for this Presence.
             if self._max_private_targets > 0:
                 private_rows = (
                     await session.execute(
@@ -607,6 +587,54 @@ class OneBotReconnectCatchup:
                         )
                     )
             return since, account_id, targets
+
+    async def _group_targets(self, presence_id: str) -> list[_CatchupTarget]:
+        targets: list[_CatchupTarget] = []
+        async with self._database.read_session() as session:
+            # Enabled, non-paused QQ groups owned by this ingest Presence.
+            group_rows = (
+                await session.execute(
+                    select(
+                        SpaceBindingModel.id,
+                        SpaceBindingModel.external_space_id,
+                    )
+                    .join(
+                        SpaceBindingIngestRouteModel,
+                        SpaceBindingIngestRouteModel.space_binding_id == SpaceBindingModel.id,
+                    )
+                    .join(
+                        CanonicalSpaceModel,
+                        CanonicalSpaceModel.id == SpaceBindingModel.space_id,
+                    )
+                    .join(
+                        PresenceModel,
+                        PresenceModel.id == SpaceBindingIngestRouteModel.ingest_presence_id,
+                    )
+                    .where(
+                        PresenceModel.enabled.is_(True),
+                        SpaceBindingModel.platform == "qq",
+                        SpaceBindingModel.external_space_id.regexp_match(QQ_ADDRESS),
+                        SpaceBindingModel.status == "active",
+                        CanonicalSpaceModel.enabled.is_(True),
+                        SpaceBindingIngestRouteModel.ingest_presence_id == presence_id,
+                        SpaceBindingIngestRouteModel.paused.is_(False),
+                    )
+                )
+            ).all()
+            seen_groups: set[str] = set()
+            for binding_id, external_group_id in group_rows:
+                if external_group_id in seen_groups:
+                    continue
+                seen_groups.add(external_group_id)
+                floor = await self._group_generation_floor(session, binding_id)
+                targets.append(
+                    _CatchupTarget(
+                        scope_type=ScopeType.GROUP,
+                        external_id=external_group_id,
+                        generation_floor=floor,
+                    )
+                )
+        return targets
 
     async def _group_generation_floor(
         self, session: AsyncSession, space_binding_id: str

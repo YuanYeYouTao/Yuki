@@ -338,8 +338,8 @@ async def test_cleanup_failure_preserves_original_lifespan_error_and_releases_lo
 
 # A failed route probe must still let an independently bound QQ connection
 # consult its own history. The probe error must remain visible to NoneBot.
-# If that socket retired during the probe or never had a Presence, it must
-# not acquire recovery work. Normal connections keep reconciliation first.
+# A retired socket must not replay after the probe. An unbound socket must
+# not acquire recovery work. Group history waits for route reconciliation.
 @pytest.mark.parametrize("state", ["live", "probe_failed", "retired", "unbound"])
 async def test_reconnect_history_uses_bound_handle_even_when_route_probe_fails(
     database, monkeypatch, state
@@ -384,11 +384,13 @@ async def test_reconnect_history_uses_bound_handle_even_when_route_probe_fails(
             with pytest.raises(TimeoutError) as caught:
                 await hook.call(bot)
             assert caught.value is error
-        if state in ("live", "probe_failed"):
-            assert completed == ["reconciled" if state == "live" else "probe_failed", "catchup"]
+        if state != "unbound":
+            assert ("reconciled" if state == "live" else "probe_failed") in completed
             (task,) = recovery
             report = await task
             assert report.presence_id == presence_id
+            if state == "retired":
+                assert report.targets_checked == 0
         else:
             assert not recovery
         container.gateway_registry.disconnect(bot)

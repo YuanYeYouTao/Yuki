@@ -27,6 +27,7 @@ keywords: QQ, 登录 QQ, 扫码, 掉线, QQ 离线, 重新登录, onebot, 小号
 ## 限制
 
 - 用个人号登录有被平台限制的风险，请自己判断。
-- 重连后会补收漏掉的消息：每个群最多 20 条，最近 50 个私聊，只补一小时以内的。
+- 重连后会尝试补收已启用的群和最近 50 个已知私聊，每个目标向网关请求最近 20 条。私聊不用等群路由检查完成。补收范围默认最多一小时，可用 `conversation.onebot_reconnect_catchup_max_age_seconds` 调整，设为 0 即关闭。
+- 新私聊、网关历史缺页、已过期的附件可能补不到。新消息也可能比断线期间的旧消息先到。
 - 网关默认最多用 4 GB 内存，部署者可以用 `SNOWLUMA_MEMORY_LIMIT` 调整。
 - 在服务器上检查：`yuki gateway doctor --provider snowluma`，只读，不发消息。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from socket import socket
@@ -87,18 +88,23 @@ def bootstrap(settings: Settings | None = None) -> None:  # noqa: C901
             container.gateway_registry.resolve_by_handle(bot)
         except RegistryClosed:
             return
+        routes_settled = asyncio.Event()
         if presence_id is not None:
             container.gateway_registry.bind_presence(
                 platform="qq",
                 external_account_id=str(bot.self_id),
                 presence_id=presence_id,
             )
-        # A failed route probe doesn't invalidate this connection's history.
+            # Private history is scoped to this bound handle. Only group
+            # recovery needs the ingest routes selected by reconciliation.
+            container.onebot_catchup.schedule(
+                bot, presence_id=presence_id, routes_settled=routes_settled
+            )
         try:
             await container.route_monitor.on_connection_change()
         finally:
-            if presence_id is not None:
-                container.onebot_catchup.schedule(bot, presence_id=presence_id)
+            # Failed probes do not invalidate existing pins.
+            routes_settled.set()
 
     @driver.on_bot_disconnect
     async def _on_bot_disconnect(bot: Bot) -> None:
