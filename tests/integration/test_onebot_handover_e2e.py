@@ -15,7 +15,7 @@ from datetime import UTC
 from pathlib import Path
 
 import pytest
-from nonebot.adapters.onebot.v11 import PrivateMessageEvent
+from nonebot.adapters.onebot.v11 import ActionFailed, PrivateMessageEvent
 from sqlalchemy import select, update
 from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
@@ -25,6 +25,8 @@ from tests.integration.test_work_contract_cutover_e2e import upgrade
 from tests.unit.test_history_dispatch_ownership import retry_due_now
 
 from yuki import main
+from yuki.adapters.onebot.catchup import OneBotReconnectCatchup
+from yuki.adapters.onebot.lifecycle import OneBotConnectionMonitor
 from yuki.adapters.onebot.normalizer import normalize_event
 from yuki.adapters.onebot.sender import OneBotSender
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
@@ -45,7 +47,7 @@ def trace(request):
     (folder / f"{request.node.name}.json").write_text(json.dumps(facts, indent=2) + "\n")
 
 
-def incoming(number, stamp, text, *, image=False):
+def incoming(number, stamp, text, *, image=False, peer=10001):
     parts = [{"type": "text", "data": {"text": text}}]
     if image:
         parts.append({"type": "image", "data": {"file": "fixture.jpg"}})
@@ -56,11 +58,11 @@ def incoming(number, stamp, text, *, image=False):
         "message_type": "private",
         "sub_type": "friend",
         "message_id": number,
-        "user_id": 10001,
+        "user_id": peer,
         "message": parts,
         "raw_message": text,
         "font": 0,
-        "sender": {"user_id": 10001},
+        "sender": {"user_id": peer},
     }
 
 
@@ -74,8 +76,7 @@ async def test_resume_private_during_unrelated_io(database, tmp_path, monkeypatc
     provider = scene.ScriptedProvider(reply)
     env, harness, _, _ = await scene._private_scene(database, tmp_path, provider)
     await harness.processor.handle(scene._private(env, "before", "warm"), MemorySender())
-    peer = incoming(404, int(time.time()), "other")
-    peer.update(user_id=10002, sender={"user_id": 10002})
+    peer = incoming(404, int(time.time()), "other", peer=10002)
     prior = PrivateMessageEvent.model_validate(peer)
     await harness.processor.handle(normalize_event(prior), OneBotSender(env.bot, prior))
     driver, app, settings = lifecycle.stack(database, monkeypatch)
@@ -305,13 +306,107 @@ async def test_inflight_operation_preserved_at_cutover(database, tmp_path, monke
         await reopened.close()
 
 
+def recovery_stack(database, env, harness, settings):
+    monitor = OneBotConnectionMonitor(env.registry)
+    monitor.on_connect(env.bot)
+    catchup = OneBotReconnectCatchup(
+        database=database,
+        settings=settings,
+        registry=env.registry,
+        monitor=monitor,
+        processor_provider=lambda: harness.processor,
+    )
+    return monitor, catchup
+
+
+async def test_failed_peer_history_keeps_gap_without_blocking_others(database, tmp_path, trace):
+    """Failed reads must neither advance the window nor block or replay a ready peer."""
+    blocked = {10002, 1003}
+    provider = scene.ScriptedProvider(
+        lambda _: scene._call("send", {"text": "received", "end_turn": True}, "reply")
+    )
+    env, harness, _, settings = await scene._private_scene(database, tmp_path, provider)
+    bot = env.bot
+    now = int(time.time())
+    for number, peer in enumerate(sorted(blocked), start=600):
+        raw = PrivateMessageEvent.model_validate(incoming(number, now, "prior", peer=peer))
+        await harness.processor.handle(normalize_event(raw), OneBotSender(bot, raw))
+    await harness.processor.handle(scene._private(env, "prior", "warm"), MemorySender())
+    prior_models, prior_sends = len(provider.entered), len(scene._private_sends(env))
+    monitor, catchup = recovery_stack(database, env, harness, settings)
+    original = bot.call_api
+    entered, release, answered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    pending = set(blocked)
+    history = [incoming(700, now, "first gap")]
+    missed = incoming(701, now, "unreadable", peer=10002)
+
+    async def rpc(name, **params):
+        if name == "get_friend_msg_history":
+            peer = params["user_id"]
+            if peer in blocked:
+                pending.discard(peer)
+                if not pending:
+                    entered.set()
+                await release.wait()
+                raise ActionFailed(status="failed", retcode=100)
+            if peer == history[0]["user_id"]:
+                await entered.wait()
+                return list(history)
+            return [missed] if peer == missed["user_id"] else []
+        result = await original(name, **params)
+        if name == "send_private_msg":
+            answered.set()
+        return result
+
+    bot.call_api = rpc
+    tasks = []
+    monitor.on_recovered = lambda handle: tasks.append(catchup.schedule(handle))
+
+    def reconnect():
+        monitor.record_bot_status(bot, online=False)
+        monitor.record_bot_status(bot, online=True)
+        return tasks[-1]
+
+    reports = []
+    try:
+        async with asyncio.timeout(20):
+            first = reconnect()
+            gap = monitor.disconnected_at(bot.self_id)
+            assert gap is not None
+            await answered.wait()
+            trace["answered_while_blocked"] = not first.done() and not release.is_set()
+            release.set()
+            reports.append(await first)
+            assert monitor.disconnected_at(bot.self_id) == gap
+            history.append(incoming(702, int(time.time()), "second gap"))
+            reports.append(await reconnect())
+            trace["original_gap_retained"] = monitor.disconnected_at(bot.self_id) == gap
+            blocked.clear()
+            reports.append(await reconnect())
+            trace["released_on_success"] = monitor.disconnected_at(bot.self_id) is None
+            reports.append(await reconnect())
+    finally:
+        release.set()
+        await catchup.close()
+    trace.update(
+        errors=[r.target_errors for r in reports],
+        replays=[r.messages_replayed for r in reports],
+        duplicates=[r.messages_skipped_duplicate for r in reports],
+        models=len(provider.entered) - prior_models,
+        replies=len(scene._private_sends(env)) - prior_sends,
+    )
+    assert trace["answered_while_blocked"]
+    assert trace["original_gap_retained"] and trace["released_on_success"]
+    assert trace["errors"] == [2, 2, 0, 0]
+    assert trace["replays"] == [1, 1, 1, 0]
+    assert trace["duplicates"] == [0, 1, 2, 3]
+    assert trace["models"] == trace["replies"] == 3
+
+
 @pytest.mark.parametrize("edge", ["online", "replace"])
 async def test_recovery_overlap(database, tmp_path, trace, edge):
     """An online edge must not strand an admitted turn or detach a retiring socket."""
     from tests.support.social_identity_cases import Bot
-
-    from yuki.adapters.onebot.catchup import OneBotReconnectCatchup
-    from yuki.adapters.onebot.lifecycle import OneBotConnectionMonitor
 
     def reply(_):
         if len(provider.entered) == 1:
@@ -322,15 +417,7 @@ async def test_recovery_overlap(database, tmp_path, trace, edge):
     env, harness, _, settings = await scene._private_scene(database, tmp_path, provider)
     await harness.processor.handle(scene._private(env, "prior", "warm"), MemorySender())
     bot = env.bot
-    monitor = OneBotConnectionMonitor(env.registry)
-    monitor.on_connect(bot)
-    catchup = OneBotReconnectCatchup(
-        database=database,
-        settings=settings,
-        registry=env.registry,
-        monitor=monitor,
-        processor_provider=lambda: harness.processor,
-    )
+    monitor, catchup = recovery_stack(database, env, harness, settings)
     now = int(time.time())
     first = incoming(501, now - 2, "first")
     second = incoming(502, now - 1, "next")

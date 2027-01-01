@@ -26,6 +26,7 @@ from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait_schema import waits
+from yuki.social.db_models import SocialOperationModel
 
 
 @pytest.fixture
@@ -286,15 +287,18 @@ async def test_group_schedule_still_sees_observations(database, tmp_path, timeli
         "after",
         "another",
         "plain",
-        "after_send",
-        "during_send",
+        "during_model",
+        "awaiting_confirmation",
+        "after_confirmation",
         "thread",
         "removed",
     ],
 )
 async def test_group_question_and_passive_media(database, tmp_path, timeline, case):
+    immediate = case in {"during_model", "awaiting_confirmation", "after_confirmation"}
+
     def respond(_):
-        if len(provider.entered) == 1 and case not in {"after_send", "during_send"}:
+        if len(provider.entered) == 1 and not immediate:
             return scene._call("get_tasks", {}, "lookup")
         return scene._call("send", {"text": "群消息回复", "end_turn": True}, "reply")
 
@@ -303,6 +307,22 @@ async def test_group_question_and_passive_media(database, tmp_path, timeline, ca
         database, tmp_path, provider, conversation_auto_reply_enabled=False
     )
     chat.runtime.runner._models.traces = TraceRecorder(database)
+    accepted, confirm = asyncio.Event(), asyncio.Event()
+    call = env.bot.call_api
+
+    async def gateway(action, **params):
+        result = await call(action, **params)
+        if action == "send_group_msg":
+            timeline["accepted_at"] = datetime.now(UTC).isoformat()
+            timeline["wire_text"] = "".join(
+                part["data"]["text"] for part in params["message"] if part["type"] == "text"
+            )
+            accepted.set()
+            await confirm.wait()
+            timeline["acknowledged_at"] = datetime.now(UTC).isoformat()
+        return result
+
+    env.bot.call_api = gateway
     question = scene._group(env, "帮我看一下", "question")
     passive = replace(
         scene._group(env, "另一件事" if case == "plain" else "", "guest"), mentions_bot=False
@@ -340,21 +360,43 @@ async def test_group_question_and_passive_media(database, tmp_path, timeline, ca
     async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
         answer = tasks.create_task(harness.processor.handle(question, MemorySender()))
         await provider.wait(1)
-        if not early and case != "after_send":
+        if not early and case not in {"awaiting_confirmation", "after_confirmation"}:
             event = await observe()
             if case == "removed":
                 async with database.immediate_session() as writer:
                     await writer.delete(await writer.get(ChatEventModel, event))
         provider.release[1].set()
-    if case == "after_send":
+        await accepted.wait()
+        if case == "awaiting_confirmation":
+            event = await observe()
+        async with database.read_session() as reader:
+            pending = (await reader.scalars(select(SocialOperationModel))).one()
+            assert pending.status == "executing" and pending.event_id is None
+            timeline["pending"] = {
+                "operation": pending.id,
+                "status": pending.status,
+                "event": pending.event_id,
+            }
+        confirm.set()
+    if case == "after_confirmation":
         event = await observe()
     question_id = await scene._event_id(database, "question")
     async with database.read_session() as reader:
+        delivery = await reader.get(SocialOperationModel, pending.id)
+        assert delivery.status == "succeeded" and delivery.event_id
+        outgoing = await reader.get(ChatEventModel, delivery.event_id)
+        timeline["delivery"] = {
+            "operation": delivery.id,
+            "status": delivery.status,
+            "event": delivery.event_id,
+            "content": outgoing.content,
+        }
         times = await reader.execute(
             select(ChatEventModel.id, ChatEventModel.observed_at).where(
                 ChatEventModel.id.in_((question_id, event))
             )
         )
+    assert timeline["wire_text"] == outgoing.content == "群消息回复"
     timeline.update(
         question=question_id,
         event=event,
@@ -362,17 +404,16 @@ async def test_group_question_and_passive_media(database, tmp_path, timeline, ca
         passive=[_lines(req, event) for req in provider.entered],
         direct=[_lines(req, question_id) for req in provider.entered],
         sent=sum(action == "send_group_msg" for action, _ in env.bot.calls),
-        observed_at={k: v.isoformat() for k, v in times},
+        observed_at={k: v.replace(tzinfo=UTC).isoformat() for k, v in times},
         model=provider.requests_at,
         trace=await _phases(database),
     )
     assert await harness.processor.ordinary_admissions.get(event) is None
     assert not await scene._rows(database, inputs, inputs.c.event_id == event)
     assert timeline["sent"] == 1
+    assert timeline["direct"][0]
     assert [bool(lines) for lines in timeline["passive"]] == (
-        [False]
-        if case in {"during_send", "after_send"}
-        else [early, case not in {"thread", "removed"}]
+        [False] if immediate else [early, case not in {"thread", "removed"}]
     )
     if case == "quote":
         assert f"回复:#{event}" in scene._plain(provider.entered[0])
