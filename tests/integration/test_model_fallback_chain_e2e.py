@@ -150,6 +150,7 @@ from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal
 from yuki.services.agent_runner import AgentRuntime
+from yuki.services.commands import ops_trace
 
 admin = admin_fixture
 
@@ -919,7 +920,7 @@ async def test_hop_prechecks_skip_incapable_fallbacks(database, phases):
 # --------------------------------------------------------------------------- F15
 
 
-async def test_fallback_hop_cannot_exceed_the_work_budget(database, tmp_path):
+async def test_fallback_hop_cannot_exceed_the_work_budget(database, tmp_path, phases):
     head_upstream = _Upstream(503)
     fallback_upstream = _Upstream(RESPONSES_TEXT)
     env = await social_env(database, tmp_path)
@@ -979,12 +980,16 @@ async def test_fallback_hop_cannot_exceed_the_work_budget(database, tmp_path):
     assert spent == 1
     failure = result.outcome.failure
     assert failure is not None
+    timeline = ops_trace._model(phases[-1])
     RESULTS["F15_fallback_within_work_budget"] = {
+        "timeline": timeline,
         "failure_code": failure.code,
         "budget_models": spent,
         "work_model_requests": persisted["model_requests"],
         "fallback_requests": fallback_upstream.requests,
     }
+    assert "请求模型 fallback" not in timeline and failure.code in timeline, timeline
+    assert "head" in timeline and "503" in timeline, timeline
 
 
 # --------------------------------------------------------------------------- F16, F24
@@ -1421,7 +1426,7 @@ async def test_continuation_items_stay_on_their_profile(database):
     }
 
 
-async def test_a_zero_request_last_hop_keeps_the_dispatched_error(database):
+async def test_a_zero_request_last_hop_keeps_the_dispatched_error(database, phases):
     head_upstream = _Upstream(503)
     async with head_upstream as head_url:
         executor = _executor(
@@ -1437,10 +1442,14 @@ async def test_a_zero_request_last_hop_keeps_the_dispatched_error(database):
         ("head", "failed_not_accepted"),
         ("nokey", "failed_not_accepted"),
     ]
+    timeline = ops_trace._model(phases[-1])
     RESULTS["F27_last_dispatched_error"] = {
+        "timeline": timeline,
         "error": type(error).__name__,
         "fallback_hops": error.diagnostics["fallback_hops"],
     }
+    assert "请求模型 nokey" not in timeline and "未派发" in timeline, timeline
+    assert "head" in timeline and "503" in timeline and "nokey" in timeline, timeline
 
 
 async def _record_success(

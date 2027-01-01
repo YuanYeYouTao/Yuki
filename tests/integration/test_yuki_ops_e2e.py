@@ -39,6 +39,7 @@ T1  the timeline of a normal turn lacks a step or shows it out of order;
 T2  the parts do not add up to the total, or time without a record is hidden;
 T3  a Work that waited does not say what it waited for and how long;
 T4  a failed request, its kind, or the fallback that answered is missing;
+    a skipped fallback is shown as dispatched, or quota exhaustion as rate limiting;
 T5  a turn replaced during preparation or at the provider is called a failure or
     a cancellation; an external task cancellation is mistaken for a new message;
 T6  a running turn does not show where it is, or a turn cut off by a crash is called running;
@@ -89,11 +90,13 @@ from yuki.adapters.onebot.normalizer import normalize_event
 from yuki.adapters.onebot.sender import OneBotSender
 from yuki.domain.tool_actor import ToolActor
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
+from yuki.model_runtime import executor
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.persistence.models import AdminOperationEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_wait_schema import waits
+from yuki.services.commands.ops_trace import data as trace_data
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "yuki-ops-e2e.json"
@@ -614,6 +617,20 @@ async def test_trace_shows_an_error_and_the_fallback(scene):
     scene.models["spare-model"] = _steps(scene, [("send", {"text": "好"})])
     await _handle(scene, "在吗")
     await _flush(scene)
+    # The timeline explains the error. The original hops retain the HTTP status.
+    routes = [
+        trace_data(entry)["route_hops"]
+        for entry in await scene.rows(ExecutionTraceEntryModel)
+        if entry.kind == "model_phases"
+    ]
+    assert routes
+    for hops in routes:
+        assert [(hop["profile_id"], hop["outcome"]) for hop in hops] == [
+            ("main", "failed_not_accepted"),
+            ("spare", "success"),
+        ]
+        assert hops[0]["category"] == "HTTP429"
+        assert hops[0]["error_category"] == "LLMRateLimitError"
     scene.models["spare-model"] = lambda body: refusal(429, "slow down")
     await _handle(scene, "还在吗")
     await _flush(scene)
@@ -626,13 +643,52 @@ async def test_trace_shows_an_error_and_the_fallback(scene):
     assert "出错" in rows[0] and "完成" in rows[1], rows
     (answered,) = await scene.say("前一次呢", [f"trace {rows[1].split()[0]}"])
     line = next(row for row in _rows(_text(answered)) if "请求模型 spare" in row)
-    assert "备用" in line and "main" in line and "429" in line, line
+    assert "备用" in line and "main" in line and "429" in line and "服务商限流" in line, line
     total, parts = _seconds(_text(answered))
     assert abs(total - parts) < 0.05
     RESULTS["T4_error_and_fallback"] = {
         "failed": _shape(text).splitlines(),
         "answered_by_fallback": _shape(line),
+        "routes": routes,
     }
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_trace_distinguishes_a_skipped_fallback_from_the_rejected_request(
+    database, tmp_path, monkeypatch, legacy
+):
+    if legacy:
+        # Before per-hop exception classes, HTTP429 alone could mean quota or rate limiting.
+        record = executor.record_trace
+
+        async def previous_format(kind, payload):
+            if kind == "model_phases":
+                for hop in payload["route_hops"]:
+                    hop.pop("error_category", None)
+            await record(kind, payload)
+
+        monkeypatch.setattr(executor, "record_trace", previous_format)
+
+    # The last profile is too small for this request. Only main reaches the vendor.
+    async with ManageScene(
+        database, tmp_path, names=("main", "spare"), extra="max_input_tokens = 1\n" + FALLBACK
+    ) as scene:
+        scene.models["main-model"] = lambda _: (429, {"error": {"code": "insufficient_quota"}})
+        await _handle(scene, "还在吗")
+        await _flush(scene)
+        dispatched = [request["model"] for request in scene.chats]
+        scene.models.clear()
+        (previous,) = await scene.say("哪一步失败了", ["trace"])
+        text = _text(previous)
+        RESULTS[f"T4_skipped_fallback_legacy_{legacy}"] = {
+            "dispatched": dispatched,
+            "timeline": _shape(text),
+        }
+        assert dispatched == ["main-model"]
+        assert "请求模型 spare" not in text, text
+        line = next(row for row in _rows(text) if "spare" in row)
+        assert "main" in line and "额度用完" in line and "429" in line, line
+        assert "跳过" in line and "限流" not in line, line
 
 
 async def _preparing_turn(scene, monkeypatch):
