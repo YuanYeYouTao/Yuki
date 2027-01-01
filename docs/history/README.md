@@ -16,6 +16,8 @@
 ## 2026-12
 
 - [12-31 会话与长任务回放 · #1015 至 #1030](2026-12/trace-followup-plan.md) · [第一阶段收尾与回执](2026-12/phase1-runtime.md) · [私聊巡检与群聊补图](2026-12/phase1-inbox.md) · [委派失败原因](2026-12/phase1-delegation.md) · [部署切换与补收](2026-12/phase1-handover.md)
+- [12-31 第二阶段 · 委派与共享](2026-12/phase2-delegation.md) · [模型试连与耗时](2026-12/phase2-models.md) · [Dream 增量与告警](2026-12/phase2-dream.md)
+- [12-31 第三阶段 · 群目录](2026-12/phase3-directory.md) · [群开关等待](2026-12/phase3-wait.md) · [跨平台原生互动](2026-12/phase3-interactions.md)
 - [12-30 运行设置与独立连接热更新 · #1012](2026-12/live-runtime-settings.md)
 
 - [12-30 多轮衔接与响应速度总验收 · #984、#985](2026-12/latency-acceptance.md)

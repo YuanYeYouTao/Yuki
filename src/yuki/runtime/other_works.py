@@ -213,6 +213,7 @@ def _state(row: RowMapping, now: float) -> str:
     signals = {
         "conversation": "新消息",
         "question": "对方回答",
+        "space": "群开关变化",
         "owned_run": "子任务或命令的结果",
     }
     named = dict.fromkeys(

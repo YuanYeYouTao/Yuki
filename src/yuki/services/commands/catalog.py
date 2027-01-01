@@ -405,15 +405,34 @@ WORK = Family(
 
 GROUP = Family(
     "group",
-    "群：启用或停用",
+    "群：查已登记群、平台群列表，启用或停用",
     (
+        Command(
+            "list",
+            "本地群目录，含已关闭的群、原生群号、绑定和 Space ID",
+            "[群名片段或完整群号或 Space ID]",
+            "读书会",
+            "同名群按平台和群号核对。用 group <Space ID> enable 恢复已登记群。"
+            "实时列表查 group live。",
+            private=True,
+        ),
+        Command(
+            "live",
+            "查平台账号及其能列出的群",
+            "[Presence ID [群名片段或完整群号]]",
+            "",
+            "省略参数列出各账号及 Presence ID。指定一个账号后才向平台查询。"
+            "查到的群不会自动登记或启用。",
+            private=True,
+        ),
         Command(
             "enable",
             "启用一个群",
             "<current|Space ID>",
             "current",
-            "current 是当前群。",
+            "current 是当前群。私聊用 group list 查 Space ID。",
             changes=True,
+            target_first=True,
         ),
         Command(
             "disable",
@@ -423,10 +442,10 @@ GROUP = Family(
             "current 是当前群。停用后 Yuki 在群里连这一次也不再回话；"
             "要由管理员在群里发 /ai on，或在私聊里用 Space ID 启用。",
             changes=True,
+            target_first=True,
         ),
     ),
     ("群聊", "关群", "开群"),
-    target_first=True,
 )
 
 PERSON = Family(
@@ -739,7 +758,7 @@ MEMORY = Family(
         ),
         Command(
             "dream retry",
-            "补跑失败、过期或因预算延后的组",
+            "补跑失败或因预算延后的组",
             "<任务 ID>",
             _RUN,
             changes=True,
@@ -892,7 +911,7 @@ def near(word: str, names: tuple[str, ...]) -> tuple[str, ...]:
 
 def written(owner: Family, command: Command, argument: str) -> str:
     """The command line as it is typed."""
-    middle = (argument, command.name) if owner.target_first else (command.name, argument)
+    middle = (argument, command.name) if command.target_first else (command.name, argument)
     return " ".join(part for part in (owner.name, *middle) if part)
 
 
@@ -921,15 +940,19 @@ def parse(line: str) -> Parsed:
             "unknown_command",
             f"没有“{words[0][:40]}”这个领域。"
             + (f"最接近的是：{'、'.join(close)}。" if close else "")
-            + "用 search <词> 按意思找，或用 help 看目录。",
+            + "工具里直接写 /ai admin 后的命令。用 search <词> 查找或用 help 看目录。",
         )
     parts = rest.split()
-    if owner.target_first and parts:
-        rest = " ".join((parts[-1], *parts[:-1]))
-        parts = rest.split()
+    if (
+        len(parts) == 2
+        and owner.command(parts[0].casefold()) is None
+        and (action := owner.command(parts[1].casefold()))
+        and action.target_first
+    ):
+        return Parsed(owner, action, parts[0])
     for size in (2, 1):
         command = owner.command(" ".join(parts[:size]).casefold()) if len(parts) >= size else None
-        if command is not None:
+        if command is not None and not command.target_first:
             # Cut the matched words off the original text; the argument keeps its spacing.
             argument = rest
             for _ in range(size):

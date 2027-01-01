@@ -60,6 +60,8 @@ Host 的主库写入共用 Database 的 FIFO writer。插件回调、验证器�
 writer 外完成；writer 内按当前原始来源、批准、版本及回执做短提交。读取独立持有 reader，
 不因查询自动 flush 或 commit；需要原子提交的 Host 服务显式共享当前 writer session。
 
+授权插件通过 `groups.set_setting` 改群启用状态时，共享当前 writer 核权、修改 Space、唤醒等待，并把目标、实际开关、插件、原操作者与事件或执行写入管理员审计。任一步失败一并回滚。Host 保留原插件调用记录。历史插件日志缺失的目标与值不能倒推。
+
 通知正常发送后的内部出站事件与原 outbox attempt 的 sent 状态同事务提交。平台已确认、
 数据库结果未知时保留原消息号与 uncertain，不重新发送。媒体句柄登记异常先核实原 handle；
 只有确认未提交才删除准备文件，未知且暂时查不到登记时保留文件并传播原错误。

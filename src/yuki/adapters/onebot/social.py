@@ -50,7 +50,9 @@ class OneBotSocialOperations:
             raise RuntimeError("group_list_unavailable") from exc
         if not isinstance(groups, list):
             raise ValueError("invalid_group_list")
-        return [NativeGroup(str(group["group_id"]), group["group_name"]) for group in groups]
+        return [
+            NativeGroup.from_listing(group["group_id"], group.get("group_name")) for group in groups
+        ]
 
     def interactions(self, kind: str) -> dict[str, NativeInteraction]:
         actions = {

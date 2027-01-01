@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from sqlalchemy import select
@@ -19,8 +21,14 @@ from yuki.client_api import snowluma_display
 from yuki.gateway.health import PlatformHealth, platform_health
 from yuki.gateway.platforms import PlatformGateways, PlatformPreflightError
 from yuki.gateway.provider import GatewayProviderCatalog
-from yuki.gateway.registry import GatewayConnectionRegistry
-from yuki.identity.db_models import AccountModel, PresenceModel
+from yuki.gateway.registry import GatewayConnectionRegistry, RegistryClosed
+from yuki.gateway.social import NativeGroup, PlatformGroupDirectory
+from yuki.identity.db_models import (
+    AccountModel,
+    CanonicalSpaceModel,
+    PresenceModel,
+    SpaceBindingModel,
+)
 
 _ABSENT = PlatformHealth(enabled=False, running=False, healthy=None, connected=False)
 
@@ -35,6 +43,102 @@ class PlatformOperations:
     ) -> None:
         self.executor, self.database = executor, executor.database
         self.gateways, self.providers, self.registry = gateways, providers, registry
+
+    async def groups(
+        self, principal: ControlPrincipal, presence_id: str, query: str
+    ) -> dict[str, Any]:
+        """Discover available accounts locally. Only an explicit choice reaches a provider."""
+        statement = select(PresenceModel).where(PresenceModel.status != "ended")
+        if presence_id:
+            statement = statement.where(PresenceModel.id == presence_id)
+        async with self.database.read_session() as session:
+            await authorize_current(
+                self.database, principal, "control.group.mutate", session=session
+            )
+            presences = (await session.scalars(statement.order_by(PresenceModel.id))).all()
+
+        if not presence_id:
+            return {
+                "source": "accounts",
+                "accounts": [self._group_source(presence)[0] for presence in presences],
+            }
+        if not presences:
+            return {"source": "platform", "presence_id": presence_id, "status": "not_found"}
+        account, read = self._group_source(presences[0])
+        if read is not None:
+            try:
+                groups = await read()
+            except (RuntimeError, OSError, KeyError, ValueError, TypeError) as exc:
+                # Gateway messages can contain addresses or credentials.
+                account.update(status="unavailable", error=type(exc).__name__)
+            else:
+                account["groups"] = await self._match_groups(
+                    principal, presences[0].platform, groups, query
+                )
+        return {"source": "platform", **account}
+
+    def _group_source(
+        self, presence: PresenceModel
+    ) -> tuple[dict[str, Any], Callable[[], Awaitable[list[NativeGroup]]] | None]:
+        account: dict[str, Any] = {
+            "presence_id": presence.id,
+            "platform": presence.platform,
+            "external_account_id": presence.external_account_id,
+            "name": presence.display_name,
+            "status": presence.status,
+        }
+        if not presence.enabled:
+            return account, None
+        try:
+            connection = self.registry.resolve_active(presence.id)
+        except RegistryClosed as exc:
+            return {**account, "status": exc.category}, None
+        snapshot = connection.snapshot
+        if (snapshot.platform, snapshot.external_account_id) != (
+            presence.platform,
+            presence.external_account_id,
+        ):
+            return {**account, "status": "source_mismatch"}, None
+        directory = self.registry.social(connection)
+        if not isinstance(directory, PlatformGroupDirectory):
+            return {**account, "status": "unsupported"}, None
+        return {**account, "status": "available"}, partial(directory.list_groups, connection.bot)
+
+    async def _match_groups(
+        self, principal: ControlPrincipal, platform: str, groups: list[NativeGroup], query: str
+    ) -> list[dict[str, Any]]:
+        selected = [g for g in groups if query in (g.name or "") or query == g.external_space_id]
+        binding, space = SpaceBindingModel, CanonicalSpaceModel
+        statement = (
+            select(binding, space)
+            .join(space, space.id == binding.space_id)
+            .where(
+                binding.platform == platform,
+                binding.external_space_id.in_([g.external_space_id for g in selected]),
+            )
+        )
+        async with self.database.read_session() as session:
+            await authorize_current(
+                self.database, principal, "control.group.mutate", session=session
+            )
+            local = {
+                b.external_space_id: {
+                    "binding_id": b.id,
+                    "status": b.status,
+                    "space_id": s.id,
+                    "enabled": s.enabled,
+                    "revision": s.revision,
+                }
+                for b, s in await session.execute(statement)
+            }
+        return [
+            {
+                "external_space_id": g.external_space_id,
+                "name": g.name,
+                "local": local.get(g.external_space_id),
+            }
+            for g in selected
+        ]
 
     async def read(self, principal: ControlPrincipal) -> dict[str, Any]:
         await authorize_current(self.database, principal, "control.config.file.content.read")

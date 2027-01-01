@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from typing import Any
 
 from nonebot.adapters.onebot.v11 import (
@@ -22,6 +24,7 @@ from yuki.adapters.onebot.address import QQ_ADDRESS
 from yuki.adapters.onebot.lifecycle import OneBotConnectionMonitor
 from yuki.adapters.onebot.normalizer import normalize_event
 from yuki.adapters.onebot.sender import OneBotSender
+from yuki.admin.audit import group_switches
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
@@ -57,6 +60,7 @@ class _CatchupTarget:
     scope_type: ScopeType
     external_id: str
     generation_floor: datetime | None
+    space_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -395,16 +399,7 @@ class OneBotReconnectCatchup:
                 type(exc).__name__,
             )
             return None
-        items = _extract_history_items(payload)
-
-        def _sort_key(item: dict[str, Any]) -> float:
-            raw_time = item.get("time")
-            if isinstance(raw_time, bool) or not isinstance(raw_time, (int, float)):
-                return 0.0
-            return float(raw_time)
-
-        items.sort(key=_sort_key)
-        return items
+        return _extract_history_items(payload)
 
     async def _process_target(
         self,
@@ -430,10 +425,34 @@ class OneBotReconnectCatchup:
             if target.generation_floor is not None and target.generation_floor > since
             else since
         )
-        for raw in items:
+        page = [
+            (stamp, raw)
+            for raw in items
+            if (stamp := _parse_occurred_at(raw.get("time"))) and stamp >= floor
+        ]
+        counts["fetched"] += len(items)
+        counts["filtered"] += len(items) - len(page)
+        if not page:
+            return
+        page.sort(key=itemgetter(0))
+        changes: deque[tuple[datetime, bool]] = deque()
+        if target.space_id:
+            start = page[0][0]
+            end = page[-1][0].replace(microsecond=datetime.max.microsecond)
+            async with self._database.read_session() as session:
+                changes.extend(await group_switches(session, target.space_id, start, end))
+        # OneBot's integer timestamps cannot order a message against a close
+        # later in that same second. Keep subsecond evidence where provided.
+        closures = {stamp.replace(microsecond=0) for stamp, on in changes if not on}
+        enabled = True
+        for occurred_at, raw in page:
             if self._validate_active_connection(bot, presence_id) is None:
                 break
-            counts["fetched"] += 1
+            while changes and changes[0][0] <= occurred_at:
+                _, enabled = changes.popleft()
+            if not enabled or (isinstance(raw["time"], int) and occurred_at in closures):
+                counts["filtered"] += 1
+                continue
             outcome = await self._replay_item(
                 bot,
                 raw=raw,
@@ -442,7 +461,6 @@ class OneBotReconnectCatchup:
                 account_id=account_id,
                 self_id_str=self_id_str,
                 self_id_int=self_id_int,
-                floor=floor,
                 target=target,
             )
             counts[outcome] += 1
@@ -457,12 +475,8 @@ class OneBotReconnectCatchup:
         account_id: str,
         self_id_str: str,
         self_id_int: int,
-        floor: datetime,
         target: _CatchupTarget,
     ) -> str:
-        occurred_at = _parse_occurred_at(raw.get("time"))
-        if occurred_at is None or occurred_at < floor:
-            return "filtered"
         event = _coerce_message_event(
             raw,
             self_id=self_id_int,
@@ -618,6 +632,7 @@ class OneBotReconnectCatchup:
                 await session.execute(
                     select(
                         SpaceBindingModel.id,
+                        SpaceBindingModel.space_id,
                         SpaceBindingModel.external_space_id,
                     )
                     .join(
@@ -644,7 +659,7 @@ class OneBotReconnectCatchup:
                 )
             ).all()
             seen_groups: set[str] = set()
-            for binding_id, external_group_id in group_rows:
+            for binding_id, space_id, external_group_id in group_rows:
                 if external_group_id in seen_groups:
                     continue
                 seen_groups.add(external_group_id)
@@ -653,6 +668,7 @@ class OneBotReconnectCatchup:
                     _CatchupTarget(
                         scope_type=ScopeType.GROUP,
                         external_id=external_group_id,
+                        space_id=space_id,
                         generation_floor=floor,
                     )
                 )

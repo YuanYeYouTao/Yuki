@@ -67,14 +67,16 @@ def _chat_tree(categories: set[str], keys: set[str]) -> Tree:
     tree |= {switch: {} for switch in GROUP_SWITCH}
     for name, actions in _SELF_HELP_LINE.findall(SELF_HELP):
         tree[name] = {action: {} for action in filter(None, actions.split("|"))}
-    admin: Tree = {"help": {}}
+    admin: Tree = {"help": {}, "search": {}, "manual": {}}
     for owner in FAMILIES:
         node: Tree = {}
         for command in owner.commands:
-            child = node
+            child = node.setdefault(ANY, {}) if command.target_first else node
+            if command.target_first:
+                node["current"] = child
             for word in command.name.split():
                 child = child.setdefault(word, {})
-        admin[owner.name] = {"current": node, ANY: node} if owner.target_first else node
+        admin[owner.name] = node
     admin["config"]["list"] = {category: {} for category in categories}
     for action in ("get", "set", "unset"):
         admin["config"][action] = {key: {} for key in keys} | {ANY: {}}

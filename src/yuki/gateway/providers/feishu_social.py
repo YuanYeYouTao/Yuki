@@ -106,7 +106,9 @@ class FeishuSocialOperations:
         while True:
             response = await client.call("GET", "/open-apis/im/v1/chats", params=params)
             page = response["data"]
-            groups.extend(NativeGroup(row["chat_id"], row["name"]) for row in page["items"])
+            groups.extend(
+                NativeGroup.from_listing(row["chat_id"], row.get("name")) for row in page["items"]
+            )
             if not page["has_more"]:
                 return groups
             token = page["page_token"]

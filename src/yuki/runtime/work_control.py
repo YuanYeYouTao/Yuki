@@ -107,6 +107,7 @@ _ERROR_MESSAGES = {
     "wait_time_requires_timezone": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
     "invalid_wait_time": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
     "plugin_wait_target_not_granted": "此插件当前不能向本会话发布事件，请改用可用来源。",
+    "wait_space_unavailable": "请在有管理权限的本人私聊中，使用已确认的 Space ID。",
     "wait_question_unavailable": "请用当前任务已送达的问题事件 ID 登记等待。",
     "invalid_wait_delay": "seconds 必须是有限数字。",
     "subtask_requires_current_task": (
@@ -272,6 +273,10 @@ def _wait_conditions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             conditions.append({"kind": "conversation"})
         elif key == "question_event_id":
             conditions.append({"kind": "question", "question_event_id": value})
+        elif key == "space":
+            conditions.append(
+                {"kind": "space", "space_id": value["id"], "enabled": value["enabled"]}
+            )
         elif key == "seconds":
             conditions.append({"kind": "time_due", "after_seconds": value})
         elif key == "at":
@@ -416,6 +421,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "登记当前任务的等待条件。for 可组合 run 等子任务或命令、message 观察本会话来信、"
                 "question_event_id 等被问的人引用已送达的问题作答，没引用不算"
                 "（问题里 @ 的人或私聊对象，没点名就是本人）、"
+                "space 等指定群达到启用或关闭状态（超管私聊，id 用 group list 查明的 Space ID），"
                 "seconds 或 at 等时间、plugin_event 等插件事件。"
                 "默认任一命中即结束整组等待，all=true 等全部。"
                 "deadline 到期检查时条件仍未满足才超时唤醒，不会再提醒一次。"
@@ -447,6 +453,22 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                                         "question_event_id": {"type": "integer", "minimum": 1}
                                     },
                                     "required": ["question_event_id"],
+                                    "additionalProperties": False,
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "space": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {"type": "string", "minLength": 1},
+                                                "enabled": {"type": "boolean"},
+                                            },
+                                            "required": ["id", "enabled"],
+                                            "additionalProperties": False,
+                                        }
+                                    },
+                                    "required": ["space"],
                                     "additionalProperties": False,
                                 },
                                 {

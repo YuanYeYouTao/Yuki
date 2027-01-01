@@ -44,6 +44,7 @@ _WAIT = {
     "time_due": "到时间",
     "conversation": "新消息",
     "question": "问题答复",
+    "space": "群开关变化",
     "owned_run": "执行结果",
     "plugin_event": "插件消息",
 }

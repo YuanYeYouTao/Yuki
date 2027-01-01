@@ -170,7 +170,16 @@ class NativeGroup:
     """One platform account's listing. A local Space is optional."""
 
     external_space_id: str
-    name: str
+    name: str | None
+
+    @classmethod
+    def from_listing(cls, address: object, name: object) -> NativeGroup:
+        """OneBot numbers and opaque chat IDs are both native. A label is optional."""
+        if type(address) is int:
+            address = str(address)
+        if not isinstance(address, str) or not address:
+            raise ValueError("missing_group_address")
+        return cls(address, name if isinstance(name, str) else None)
 
 
 @runtime_checkable

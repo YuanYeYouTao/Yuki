@@ -33,6 +33,7 @@ from yuki.identity.db_models import (
 )
 from yuki.identity.routing import PresenceRouter, RouteSendError
 from yuki.persistence.database import Database
+from yuki.persistence.people_repository import GroupSettingsRepository
 from yuki.services.admin.control_auth import require_capability
 
 type SpaceAdminContext = DecisionContext[ControlPrincipal, PrincipalSource, SpaceControlTarget]
@@ -178,9 +179,9 @@ class GroupRecoveryService:
                 assert existing_space is not None  # Included in the revision snapshot.
                 space = existing_space
             if not space.enabled:
-                space.enabled = True
-                space.revision += 1
-                space.updated_at = now
+                await GroupSettingsRepository(self._database).set_enabled(
+                    space.id, True, session=session
+                )
             ingest = await session.get(SpaceBindingIngestRouteModel, binding_id)
             if ingest is None:
                 session.add(

@@ -34,7 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
-from yuki.identity.db_models import PresenceModel
+from yuki.identity.authority import person_is_superuser, require_counterpart
+from yuki.identity.db_models import CanonicalSpaceModel, PresenceModel
 from yuki.identity.person_identity import (
     person_enabled_condition,
     same_person_condition,
@@ -50,6 +51,7 @@ from yuki.plugin_host.notification_entry import (
 )
 from yuki.plugin_host.ownership import PluginOwnershipError
 from yuki.runtime.work_notifications import mark_card, work_access_rows
+from yuki.runtime.work_query_schema import question_root
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -60,7 +62,13 @@ from yuki.runtime.work_repository import (
     wake_unwaited,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
-from yuki.runtime.work_source import WorkSource, acting_principal
+from yuki.runtime.work_source import (
+    AutomationWorkSource,
+    MessageWorkSource,
+    WorkSource,
+    acting_principal,
+    parse_work_source,
+)
 from yuki.runtime.work_wait_schema import waits
 from yuki.time.formatting import stored_utc
 from yuki_plugin_sdk.errors import PluginPermissionError
@@ -98,6 +106,8 @@ def normalize_conditions(conditions: list[dict[str, Any]], now: float) -> list[d
             result.append(
                 {"kind": kind, "question_event_id": item["question_event_id"], "matched": None}
             )
+        elif kind == "space":
+            result.append({**item, "matched": None})
         elif kind == "plugin_event":
             result.append(
                 {
@@ -160,6 +170,47 @@ def cites_answer(work_id: Any, event_id: Any) -> ColumnElement[bool]:
             func.json_extract(condition, "$.matched.event_id") == event_id,
         )
         .exists()
+    )
+
+
+async def _space_access(
+    session: AsyncSession, work_id: str, conversation_id: str, person: str
+) -> bool:
+    """Like the group directory, only the admin's own private request or schedule."""
+    from yuki.services.commands.confirmation import own_text
+
+    conversation = await session.get(CanonicalConversationModel, conversation_id)
+    if (
+        conversation is None
+        or conversation.kind != "private"
+        or not await person_is_superuser(session, person)
+    ):
+        return False
+    try:
+        await require_counterpart(session, conversation, person)
+    except ValueError:
+        return False
+    raw = await session.scalar(
+        select(work.c.source_json).where(
+            work.c.id == work_id, work.c.conversation_id == conversation_id, question_root()
+        )
+    )
+    if raw is None:
+        return False
+    source = parse_work_source(raw)
+    if isinstance(source, AutomationWorkSource):
+        return True
+    if not isinstance(source, MessageWorkSource) or source.trigger_event_id is None:
+        return False
+    event = await session.get(ChatEventModel, source.trigger_event_id)
+    return bool(
+        event is not None
+        and event.author_person_id == person
+        and event.direction == "inbound"
+        and event.event_kind == "message"
+        and event.author_kind == "person"
+        and event.suppression_status == "keeper"
+        and own_text(event)
     )
 
 
@@ -335,6 +386,18 @@ class WorkWaitRepository:
                     await require_publication_entry(session, entry)
             except (PluginPermissionError, PluginOwnershipError) as exc:
                 raise ValueError("plugin_wait_target_not_granted") from exc
+            spaces = [c for c in normalized if c["kind"] == "space"]
+            if spaces:
+                if not await _space_access(
+                    session, work_id, lease.conversation_id, original_principal
+                ):
+                    raise ValueError("wait_space_unavailable")
+                for condition in spaces:
+                    space = await session.get(CanonicalSpaceModel, condition["space_id"])
+                    if space is None:
+                        raise ValueError("wait_space_unavailable")
+                    if space.enabled == condition["enabled"]:
+                        condition["matched"] = {"kind": "space", "revision": space.revision}
             await self._bind_delegation_runs(session, normalized, work_id, followups)
             # A new explicit wait revises the current decision. The old binding
             # remains cancelled evidence; retrying its original call key above
@@ -397,9 +460,11 @@ class WorkWaitRepository:
                     )
                     if reply is not None:
                         condition["matched"] = {"kind": "answer", "event_id": reply, "at": now}
-            # An answer has no input of its own here: the wait still has to signal it.
-            answered = any((item["matched"] or {}).get("kind") == "answer" for item in normalized)
-            already_met = not answered and (all if mode == "all" else any)(
+            # These facts have no input of their own: the wait still has to signal them.
+            signal = any(
+                (item["matched"] or {}).get("kind") in {"answer", "space"} for item in normalized
+            )
+            already_met = not signal and (all if mode == "all" else any)(
                 item["matched"] is not None for item in normalized
             )
             if mode == "all" and not already_met and questions:
@@ -459,13 +524,13 @@ class WorkWaitRepository:
                     pending_run,
                     prepared=PreparedWaitAction(binding, normalized),
                 )
-            if answered:
+            if signal:
                 await self._advance(session, binding, normalized, now)
             mark_card(
                 session,
                 row,
                 delivery=bool(questions or pending_runs),
-                details_only=not (answered or pending_runs),
+                details_only=not (signal or pending_runs),
             )
             scope_commit(session)
             return {
@@ -853,6 +918,38 @@ class WorkWaitRepository:
             .values(conditions_json=encode_json(conditions), updated=now)
         )
         return None
+
+    @classmethod
+    async def space_changed(cls, session: AsyncSession, space: CanonicalSpaceModel) -> None:
+        """Only on an actual switch, in the same writer as the canonical revision."""
+        item = func.json_each(waits.c.conditions_json).table_valued("value")
+        matches = (
+            select(1)
+            .select_from(item)
+            .where(
+                func.json_extract(item.c.value, "$.space_id") == space.id,
+                func.json_extract(item.c.value, "$.enabled") == space.enabled,
+                func.json_extract(item.c.value, "$.matched").is_(None),
+            )
+        )
+        rows = await session.execute(
+            select(waits).where(waits.c.status == "active", matches.exists())
+        )
+        for row in rows.mappings().all():
+            if not await _space_access(
+                session, row["work_id"], row["conversation_id"], row["principal_id"]
+            ):
+                continue
+            conditions = json.loads(row["conditions_json"])
+            for condition in conditions:
+                if (
+                    condition["kind"] == "space"
+                    and condition["space_id"] == space.id
+                    and condition["enabled"] == space.enabled
+                    and condition["matched"] is None
+                ):
+                    condition["matched"] = {"kind": "space", "revision": space.revision}
+            await cls._advance(session, dict(row), conditions, time.time())
 
     async def answer(
         self, session: AsyncSession, work_id: str, event_id: int, questions: Collection[int]
