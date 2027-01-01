@@ -28,11 +28,16 @@ Yuki is an open-source AI friend you host yourself. She gets to know the people 
 She has her own computer and can work in the background on your Mac. Share Codex, Claude Code and Antigravity with friends and coordinate the work in the chat you already use.
 
 <p align="center">
-  <a href="img/showcase/yuki-desktop-tour.mp4"><img src="img/showcase/send.gif" alt="Real chat replayed in Yuki Desktop. Click to watch the video." width="735"></a>
+  <a href="https://cdn.jsdelivr.net/gh/YuanYeYouTao/Yuki@e8111b8b5937b7602902c5c41c80c4bbfb196b4c/img/showcase/yuki-desktop-tour.mp4">
+    <picture>
+      <source media="(max-width: 640px)" srcset="img/showcase/send-mobile.gif">
+      <img src="img/showcase/send.gif" alt="Real chat replayed in Yuki Desktop. Click to watch the video." width="735">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <a href="img/showcase/yuki-desktop-tour.mp4"><strong>▶ Watch the film</strong></a> ·
+  <a href="https://cdn.jsdelivr.net/gh/YuanYeYouTao/Yuki@e8111b8b5937b7602902c5c41c80c4bbfb196b4c/img/showcase/yuki-desktop-tour.mp4"><strong>▶ 43s video</strong></a> ·
   <a href="img/showcase/work-replay.png">Task view</a> ·
   <a href="https://github.com/Institute-of-Agent-Life/Yuki-Desktop/releases">Get Desktop</a><br>
   <sub>Real QQ conversations replayed in Yuki Desktop</sub>
@@ -45,6 +50,8 @@ I wrote Yuki a [manual](src/yuki/handbook/pages/handbook.md). **She reads it.**
 Want a cheaper model for sorting memories? Send her the provider URL, model and API key in a DM and tell her to leave your main chat alone. Even if the two share a key, she can split the settings and switch just the one you asked for.
 
 Want a different image model or search service? Want her to forget something? Just tell her.
+
+**The best person to configure Yuki is Yuki.**
 
 <details>
 <summary>Settings, permissions and API keys</summary>
@@ -300,7 +307,7 @@ In 4.2.3, SnowLuma supports QQ pokes and group reactions. Telegram, Feishu and L
 
 - **Getting help**　[Handbook](src/yuki/handbook/pages/) · [Commands](src/yuki/handbook/pages/commands.md) · [Troubleshooting](docs/help.md)
 - **Computers**　[Connector](docs/operations/local-agent-connector.zh-CN.md) · [Her computer](docs/operations/persistent-environment.md) · [Full desktop](docs/operations/desktop-computer.zh-CN.md)
-- **Desktop app**　[Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Task view](img/showcase/work-replay.png) · [Video tour](img/showcase/yuki-desktop-tour.mp4) · [Chat demo](img/showcase/send.gif)
+- **Desktop app**　[Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Task view](img/showcase/work-replay.png) · [Download MP4](https://raw.githubusercontent.com/YuanYeYouTao/Yuki/e8111b8b5937b7602902c5c41c80c4bbfb196b4c/img/showcase/yuki-desktop-tour.mp4) · [Chat demo](img/showcase/send.gif)
 - **Integrations**　[Personal API and ACP](docs/architecture/client-api.md) · [Plugin SDK](docs/plugin-development/index.md) · [Semantic participation](https://github.com/Institute-of-Agent-Life/Yuki-Semantic-Participation)
 
 <details>

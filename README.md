@@ -28,11 +28,16 @@ Yuki 是一个开源、自托管的 AI 群友，住在 QQ、Telegram、飞书和
 她有一台自己的电脑，也能在你的 Mac 上干活，鼠标还归你。想跟朋友一起用 Codex、Claude Code 和 Antigravity？把任务交给 Yuki，在群里聊着天就能一起做。
 
 <p align="center">
-  <a href="img/showcase/yuki-desktop-tour.mp4"><img src="img/showcase/send.gif" alt="Yuki Desktop 回放群友教 Yuki 分条发消息的对话。点击观看宣传视频。" width="735"></a>
+  <a href="https://cdn.jsdelivr.net/gh/YuanYeYouTao/Yuki@e8111b8b5937b7602902c5c41c80c4bbfb196b4c/img/showcase/yuki-desktop-tour.mp4">
+    <picture>
+      <source media="(max-width: 640px)" srcset="img/showcase/send-mobile.gif">
+      <img src="img/showcase/send.gif" alt="Yuki Desktop 回放群友教 Yuki 分条发消息的对话，点击观看宣传片" width="735">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <a href="img/showcase/yuki-desktop-tour.mp4"><strong>▶ 观看宣传片</strong></a> ·
+  <a href="https://cdn.jsdelivr.net/gh/YuanYeYouTao/Yuki@e8111b8b5937b7602902c5c41c80c4bbfb196b4c/img/showcase/yuki-desktop-tour.mp4"><strong>▶ 43 秒宣传片</strong></a> ·
   <a href="img/showcase/work-replay.png">工作详情</a> ·
   <a href="https://github.com/Institute-of-Agent-Life/Yuki-Desktop/releases">下载桌面端</a><br>
   <sub>真实 QQ 群聊 · 在 Yuki Desktop 中回放</sub>
@@ -45,6 +50,8 @@ Yuki 是一个开源、自托管的 AI 群友，住在 QQ、Telegram、飞书和
 想给记忆整理换个便宜的模型？私聊把服务商地址、型号和 API Key 给她，告诉她主聊天照旧。哪怕两边原来共用一把 Key，她也能自己拆开，只换你点名的那一项。
 
 画图换个模型，联网搜索换个服务，甚至让她忘掉某件事，直接跟她说就行。
+
+**配置 Yuki 这份工作，终于可以交给 Yuki 了。**
 
 <details>
 <summary>她能改什么？怎么交给她一把 Key？</summary>
@@ -298,7 +305,7 @@ sh install.sh
 
 - **日常使用**　[功能手册](src/yuki/handbook/pages/) · [命令一览](src/yuki/handbook/pages/commands.md) · [问题排查](docs/help.md)
 - **电脑与设备**　[本机连接器](docs/operations/local-agent-connector.zh-CN.md) · [她的电脑](docs/operations/persistent-environment.zh-CN.md) · [完整桌面](docs/operations/desktop-computer.zh-CN.md)
-- **桌面端**　[Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [任务界面](img/showcase/work-replay.png) · [视频演示](img/showcase/yuki-desktop-tour.mp4) · [聊天动图](img/showcase/send.gif)
+- **桌面端**　[Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [任务界面](img/showcase/work-replay.png) · [下载视频](https://raw.githubusercontent.com/YuanYeYouTao/Yuki/e8111b8b5937b7602902c5c41c80c4bbfb196b4c/img/showcase/yuki-desktop-tour.mp4) · [聊天动图](img/showcase/send.gif)
 - **开发与接入**　[个人 API 与 ACP](docs/architecture/client-api.md) · [插件开发](docs/plugin-development/index.md) · [语义参与](https://github.com/Institute-of-Agent-Life/Yuki-Semantic-Participation)
 
 <details>
