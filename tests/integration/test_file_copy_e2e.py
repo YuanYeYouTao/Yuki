@@ -362,6 +362,8 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                     {"event_id": event_id, "attachment": 0, "destination": "copies/a.png"},
                     "copy-attachment-env",
                 )
+                assert result["error"] is None, result
+                assert result["version"] == sha(attachment)
                 assert (manager.files.root / "copies" / "a.png").read_bytes() == attachment
                 record(
                     "attachment_to_yuki_environment",

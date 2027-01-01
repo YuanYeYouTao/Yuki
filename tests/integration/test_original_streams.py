@@ -8,10 +8,14 @@ Failure matrix before implementation:
   in-place edit must not leak bytes from the replacement.
 * Concurrent consumers and cache GC must not duplicate, drop, or silently
   substitute a staged file. Edited bytes must fail before publication.
-* Across filesystems a single verified copy replaces a link, without redownloading.
+* During publication a pinned reader and a reader that has not opened the file
+  must keep the same bytes. Manager needs a single link, even before cleanup.
+  Across filesystems a single verified copy replaces a move, without redownloading.
 * Disk exhaustion at publication must leave neither a cache receipt nor a part,
   preserve a live reader and allow retry without another network request.
   Published previews inherit the original lifetime, including after a failed rename.
+* Updating preview metadata can select a second path for the same download.
+  It must not move or redate the original preview.
 The existing client and shared-media journeys exercise identity/owner changes,
 expiry, source edits, consumer/last-consumer cancellation and per-reader limits.
 """
@@ -37,7 +41,8 @@ from tests.unit.test_client_files import app_env as app_env
 from tests.unit.test_shared_inbound_media import admitted_media as admitted_media
 
 from yuki.conversation.media_service import ConversationMediaError
-from yuki.persistence.models import ConversationMediaItemModel
+from yuki.media.resolver import read_local_media
+from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 
 
 @pytest.fixture
@@ -168,21 +173,33 @@ async def test_cache_publishes_original(admitted_media, evidence, monkeypatch, c
             opened.append(fd)
         return fdopen(fd, mode, *args, **kwargs)
 
-    def different_mount(*_args, **_kwargs):
-        raise OSError(errno.EXDEV, "different mount")
+    replace = os.replace
+    source = await prepared.source()
+    original, digest = source
+    with original.open("rb") as pinned:
+        identity = os.fstat(pinned.fileno())
 
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "open", record_path)
-        patch.setattr(os, "fdopen", record_fd)
-        if cross_device:
-            patch.setattr(os, "link", different_mount)
-        original, digest = await prepared.source()
-        await env.media.cleanup()
-        item, path = await env.media.authorized_path(event_id=env.event.id, attachment_index=0)
+        def different_mount(src, dst):
+            if src.parent != dst.parent:
+                raise OSError(errno.EXDEV, "different mount")
+            return replace(src, dst)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", record_path)
+            patch.setattr(os, "fdopen", record_fd)
+            if cross_device:
+                patch.setattr(os, "replace", different_mount)
+            await env.media.cleanup()
+            item, path = await env.media.authorized_path(event_id=env.event.id, attachment_index=0)
+        assert pinned.read() == env.data
+    assert read_local_media(source, len(env.data)).content == env.data
+    assert (await prepared.resolve(len(env.data))).content == env.data
+    published = path.stat()
     evidence.update(
         requests=len(env.calls),
         sha256=digest,
-        same_original=original.samefile(path),
+        same_original=os.path.samestat(identity, published),
+        links=published.st_nlink,
         staged_reads=len(opened),
     )
     assert item.content_sha256 == digest == hashlib.sha256(env.data).hexdigest()
@@ -190,7 +207,8 @@ async def test_cache_publishes_original(admitted_media, evidence, monkeypatch, c
     await env.media.cleanup()
     assert path.read_bytes() == env.data
     assert evidence["requests"] == 1 and evidence["same_original"] != cross_device
-    assert opened == ([original] if cross_device else [])
+    assert published.st_nlink == 1
+    assert len(opened) == int(cross_device)
 
 
 @pytest.mark.parametrize("cause", ["disk_full", "changed"])
@@ -198,7 +216,9 @@ async def test_cache_failed_publication(admitted_media, database, evidence, monk
     env = admitted_media
     env.release.set()
     prepared = env.message.attachments[0].prepared_media
-    original, digest = await prepared.source()
+    source, digest = await prepared.source()
+    with source.open("rb") as stream:
+        original = Path(stream.name)
 
     def no_space(*_args):
         raise OSError(errno.ENOSPC, "disk full")
@@ -207,7 +227,7 @@ async def test_cache_failed_publication(admitted_media, database, evidence, monk
         if cause == "disk_full":
             patch.setattr(os, "replace", no_space)
         else:
-            original.write_bytes(bytes(len(env.data)))
+            await asyncio.to_thread(original.write_bytes, bytes(len(env.data)))
             # Same-size writes in the same filesystem clock tick can share a stat token.
             os.utime(original, (0, 0))
         with pytest.raises((ConversationMediaError, OSError)) as failure:
@@ -221,7 +241,7 @@ async def test_cache_failed_publication(admitted_media, database, evidence, monk
     assert evidence["pending"] == 0
     if cause == "disk_full":
         assert failure.value.errno == errno.ENOSPC
-        assert original.read_bytes() == env.data
+        assert await asyncio.to_thread(original.read_bytes) == env.data
         item, path = await env.media.authorized_path(event_id=env.event.id, attachment_index=0)
         assert item.content_sha256 == digest and path.read_bytes() == env.data
         evidence["retry_sha256"] = digest
@@ -251,6 +271,31 @@ async def test_preview_retry_after_full_disk(attachment_tools, evidence, monkeyp
         sha256=item.content_sha256,
     )
     assert evidence["preview_fetches"] == evidence["saved_previews"] == 1
+
+
+@pytest.mark.parametrize("attachment_tools", [_TGS], indirect=True)
+async def test_metadata_edit_keeps_published_preview(attachment_tools, database, evidence):
+    case = attachment_tools
+    inbound = original(case, preview=True)
+    await case.media._cache_event(case.source.id, case.original_client, inbound)
+    _, path = await case.media.authorized_path(event_id=case.source.id, attachment_index=0)
+    first = next(path.parent.glob("preview-*"))
+    before = first.stat()
+    async with database.immediate_session() as writer:
+        event = await writer.get(ChatEventModel, case.source.id)
+        segments = json.loads(event.segments_json)
+        segments[0]["data"]["preview"]["file_size"] = before.st_size
+        event.segments_json = json.dumps(segments)
+    updated = await inspect(case, "preview-metadata")
+    previews = list(path.parent.glob("preview-*"))
+    evidence.update(
+        previews=len(previews),
+        downloads=case.wire.count(("GET", "/file/botfixture-a/photos/preview.png")),
+        links=[p.stat().st_nlink for p in previews],
+    )
+    assert updated.images and evidence == {"previews": 2, "downloads": 1, "links": [1, 1]}
+    assert os.path.samestat(before, first.stat()) and before.st_mtime_ns == first.stat().st_mtime_ns
+    assert len({p.read_bytes() for p in previews}) == 1
 
 
 @pytest.mark.parametrize("in_place", [True, False])

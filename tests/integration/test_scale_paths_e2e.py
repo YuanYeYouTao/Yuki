@@ -251,9 +251,10 @@ def test_scope_upgrade_preserves_data(tmp_path, monkeypatch):
             return dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='index'"))
 
     before = indexes()
+    command.upgrade(cfg, "0191")
+    assert indexes().keys() - before.keys() == INDEXES
     command.upgrade(cfg, "head")
     changed = indexes()
-    assert changed.keys() - before.keys() == INDEXES
     command.downgrade(cfg, "0190")
     assert indexes() == before
     command.upgrade(cfg, "head")
