@@ -57,6 +57,12 @@ ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_i
 顺序时使用当前路由。原 Profile 缺失或协议合同已改变时，日志 `work_model_route_changed` 标明
 `missing` 或 `edited`，按[恢复合同](#私有状态与恢复)处理，保留原 Work ID、预算和执行证据，
 不重跑已完成的工具效果。必须精确恢复的 Provider 暂停仍等待原合同恢复。
+
+有权在当前会话恢复原任务的用户可通过 Yuki 显式选择
+`manage_task(action=resume, id=…, model_route=current)`。只接受已失败、最后请求已配对且
+没有待处理工具或私有暂停的根 Work。检查点的私有对象在写事务外读取，恢复时复核原任务修订和
+同一份检查点。在原恢复事务中移除旧模型顺序，下一次激活按当时的主备链装配。合同改变时沿用
+原有的跨合同恢复路径，只交接可移交的事实。省略这个参数仍沿用上面的顺序。
 Gemini、Claude 原生协议的连接品牌名只作展示；修订按实际原生参数预设计算，改名不改变
 原请求合同或续接归属。endpoint、model、密钥引用、headers、显式 wire 等真实配置变化仍
 参与修订；Chat 的供应商参数预设影响实际请求，继续参与修订。
@@ -478,8 +484,8 @@ Profile 的输入、缓存输入和输出分别乘以 `credit_rates`，从本周
 
 ## 上游拒绝分类
 
-四种协议共用 `check_provider_response` 把 HTTP 拒绝分类，只读状态码与回复里的结构化
-`error.code`/`error.type`，不解析错误正文文字。下列 Work 结果指未切换到可用备用 Profile 时的处理：
+四种协议共用 `check_provider_response` 把 HTTP 拒绝分类，协议适配器按原生结构补充判定。
+只读状态码与结构化字段，不解析错误正文文字。下列 Work 结果指未切换到可用备用 Profile 时的处理。
 
 - 5xx（504 除外）归入传输重试类。是否重发、切换备用或重新调度，分别按下文三层条件判断。
 - 504：网关超时时上游可能已受理并计费，结果未知，只发一次，见下文。
@@ -491,11 +497,12 @@ Profile 的输入、缓存输入和输出分别乘以 `credit_rates`，从本周
   `code=credit_balance_exhausted`）是 `LLMQuotaExhaustedError`：充值前等待不会成功，
   Work 直接以该分类码失败、不重排（根 Work 由看门狗按失败 Work 报告），预算与回执沿原事实。
   ChatGPT 订阅的两个 `…_usage_limit_exceeded` 同样归入此类。例外见[备用链](#显式备用链)的续接请求一条。
-- 402（DeepSeek 余额不足、OpenRouter 额度不足、Gemini 预付额度用尽、Anthropic
-  `billing_error`）与 400 等其余 4xx：不可重试；Anthropic 余额过低以 400
-  `invalid_request_error` 返回，按请求错误处理。
+- Gemini GenerateContent 实际返回 HTTP 402、`error.code=402` 和
+  `error.status=RESOURCE_EXHAUSTED` 且没有候选输出时，归入预付额度耗尽
+  `LLMQuotaExhaustedError`。这条判据只用于该原生协议。缺少上述证据的 402 不足以认定未受理。
+- 其余 402 与其他 4xx 不重试。Anthropic 余额过低以 400 `invalid_request_error` 返回，按请求错误处理。
 
-除上述订阅续期外，同一 Profile 不重试 4xx。跨 Profile 时，401、403、429（含额度耗尽）和明确的模型不存在错误码按[备用链条件](#显式备用链)继续。其他 4xx 不切换。
+除上述订阅续期外，同一 Profile 不重试 4xx。跨 Profile 时，401、403、429、上述 Gemini 预付额度拒绝和明确的模型不存在错误码按[备用链条件](#显式备用链)继续。其他 4xx 不切换。
 
 ## 传输超时与断连
 
@@ -535,6 +542,8 @@ Work 对超时和不可用类错误核对失败诊断中的 `physical_request_co
 涉及原生服务端工具时按 `LLMNativeToolError` 处理。4xx 拒绝报告正用量时，传输层记录
 `rejection_reported_usage`，Work 确认原输入并保留派发记录，不因未结输入再次排队。
 普通请求错误、鉴权失败和额度耗尽保留原分类码。未报告正用量的 400 仍走原 `paired` 路径。
+失败时保存 `paired` 与结算本次派发的输入共用写事务。这些输入仍可供恢复时读取，
+只有此后到达的消息、子结果等新事实才会引发新的业务唤醒。传输重试仍按原调度执行。
 
 [冷恢复](../../src/yuki/runtime/work_journal.py)按原派发的 `metadata.input_ids` 区分
 已送入请求的 `staged` 输入与后到交办。已送入的输入按原 ID 结算，仍是可读取的工作材料。
@@ -555,7 +564,7 @@ Yuki 自己取消的请求不在此列，见[主运行时](main-agent-runtime.md
 切换只在执行器（`TaskModelExecutor`）里发生，适配器只多记一个“未受理”计数：
 
 - 仅当[执行器](../../src/yuki/model_runtime/executor.py)判定本跳未受理时切到下一跳：本跳每一次物理尝试都是连接失败、连接超时、
-  代理拒绝 CONNECT、本地连接池等待超时，或上游明确返回 429、5xx（504 除外）、401/403
+  代理拒绝 CONNECT、本地连接池等待超时，或上游明确返回 429、5xx（504 除外）、401/403、[Gemini 预付额度拒绝](#上游拒绝分类)
   且回复未报告非零用量；以及 0 次物理请求的密钥缺失。先执行上文的本跳规则，再按整跳的尝试记录决定是否切换。
 - 504 网关超时、读超时、读写中断、回复中途断开等结果未知的失败不切换，也不在本跳内重发，
   沿上文的传输失败与回执路径；

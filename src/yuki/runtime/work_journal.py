@@ -37,6 +37,8 @@ from yuki.services.context_boundary import Publication
 from yuki.services.turn_transcript import TurnTranscript
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from yuki.admin.models import WorkStorageRuntimeConfig
     from yuki.runtime.work_control import WorkControl
     from yuki.runtime.work_source_guard import WorkSourceGuard
@@ -163,6 +165,7 @@ class JournalSnapshot:
     provider_paused: bool = False
     dispatched_input_ids: tuple[int, ...] = ()
     interrupted_dispatch: bool = False
+    unobserved_receipts: tuple[int, ...] = ()
 
 
 def admission_action(call: dict[str, Any]) -> str | None:
@@ -205,6 +208,63 @@ class WorkJournal:
     ) -> None:
         self.repository = repository
         self.objects = ProtocolStore(repository.database, policy_source=storage_policy)
+
+    @staticmethod
+    async def prepare_current_route(control: WorkControl, identity: str) -> Publication:
+        """Release only the routing preference of a transferable failed root.
+
+        Inspect the two private objects outside the writer. Use the exact same
+        checkpoint and authorized revision when publishing the resume.
+        """
+        from yuki.runtime.work_queries import WorkQueries
+
+        eligible = WorkQueries._scoped(
+            select(work.c.id), control.lease, control.source, local=True
+        ).where(work.c.id == identity, work.c.parent_work_id.is_(None))
+        async with control.repository.database.read_session() as reader:
+            row = (
+                await reader.execute(
+                    select(work.c.revision, work.c.state, journal.c.phase, journal.c.payload_json)
+                    .outerjoin(journal, journal.c.work_id == work.c.id)
+                    .where(work.c.id.in_(eligible))
+                )
+            ).first()
+        if row is None:
+            raise ValueError("resume_work_not_authorized")
+        if row.state != "failed" or row.phase != "paired":
+            raise ValueError("work_route_requires_paired_failure")
+        try:
+            manifest = json.loads(row.payload_json)
+            if manifest.get("format") == "protocol_objects_v1":
+                store = ProtocolStore(control.repository.database)
+                pending = await store.get(manifest["pending_ref"])
+                metadata = await store.get(manifest["metadata_ref"])
+            else:
+                pending = manifest.get("pending")
+                metadata = manifest.get("metadata", {})
+            paused = metadata.get("progress", {}).get("provider_pause_replay")
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("work_journal_corrupt") from exc
+        if pending or paused:
+            raise ValueError("work_route_requires_paired_failure")
+
+        async def publish(writer: AsyncSession) -> None:
+            changed = await writer.scalar(
+                update(journal)
+                .where(
+                    journal.c.work_id.in_(
+                        eligible.where(work.c.state == "failed", work.c.revision == row.revision)
+                    ),
+                    journal.c.phase == "paired",
+                    journal.c.payload_json == row.payload_json,
+                )
+                .values(payload_json=func.json_remove(journal.c.payload_json, "$.model_route"))
+                .returning(journal.c.work_id)
+            )
+            if changed is None:
+                raise WorkConflict("version_conflict")
+
+        return publish
 
     @staticmethod
     async def model_route(control: WorkControl) -> dict[str, Any] | None:
@@ -426,6 +486,7 @@ class WorkJournal:
                 provider_paused=paused,
                 interrupted_dispatch=progress.get("interrupted_dispatch") is True,
                 dispatched_input_ids=dispatched_ids or (),
+                unobserved_receipts=tuple(progress.get("unobserved_receipts", ())),
                 previous_chain=row["chain_id"],
                 portable_search=portable_search,
                 portable_search_truncated=bool(progress.get("portable_search_truncated", False)),

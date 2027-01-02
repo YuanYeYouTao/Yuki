@@ -176,6 +176,7 @@ def test_declarations_are_the_new_work_and_schedule_tools():
         "event_id",
         "goal",
         "id",
+        "model_route",
         "note",
         "previous_id",
         "result",

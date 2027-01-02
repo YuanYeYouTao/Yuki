@@ -70,6 +70,7 @@ from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.episode_index import EpisodeIndex
 from yuki.memory.resident import ResidentMemory
 from yuki.model_runtime.health import model_fallback_facts
+from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.profiles import load_model_profile_catalog, model_profile_environment
 from yuki.persistence.database import Database
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
@@ -1070,6 +1071,8 @@ class ApplicationContainer:
             concurrency=self.concurrency,
             runtime_config=self.runtime_config,
             generate=self.chat.generate_origin_turn,
+            social=self.social_service,
+            chat_head=lambda: self.models.router.catalog.routes[ModelTask.CHAT_AGENT].profile_id,
         )
 
         async def loops() -> dict[str, dict[str, object]]:

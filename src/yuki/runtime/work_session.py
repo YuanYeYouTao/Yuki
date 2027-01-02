@@ -167,6 +167,8 @@ class WorkSession:
             # the refusal to dispatch a call on the original Work.
             if loaded.interrupted_dispatch:
                 self.progress["interrupted_dispatch"] = True
+            if loaded.unobserved_receipts:
+                self.progress["unobserved_receipts"] = list(loaded.unobserved_receipts)
             if loaded.reason == "contract_changed" and loaded.provider_paused:
                 # The only safe continuation is the actual paused provider's
                 # private checkpoint. Preserve it until that contract returns.
@@ -631,6 +633,30 @@ class WorkSession:
             self.wake_layout.fields = fields
             self.wake_layout.pending = pending
 
+    async def _unobserved_receipts(self) -> list[dict[str, Any]]:
+        """Recover only the original scoped cards, without staging another delivery."""
+        ids = self.progress.get("unobserved_receipts")
+        if not ids or self.control.current is None:
+            return []
+        lease = self.control.lease
+        async with self.control.repository.database.read_session() as reader:
+            rows = await reader.execute(
+                select(inputs.c.id, inputs.c.payload_json)
+                .where(
+                    inputs.c.id.in_(ids),
+                    inputs.c.conversation_id == lease.conversation_id,
+                    inputs.c.generation == lease.generation,
+                    inputs.c.work_id == self.control.current["id"],
+                    inputs.c.kind.in_(("subagent", "completion")),
+                    inputs.c.state == "consumed",
+                )
+                .order_by(inputs.c.id)
+            )
+        return [
+            {"input_id": identity, "text": json.loads(payload)["text"]}
+            for identity, payload in rows
+        ]
+
     async def _append_business_material(self) -> None:
         """Private requirements and receipts; runtime_context supplies the current goal."""
         assert self.control.current is not None and self.transcript is not None
@@ -678,6 +704,7 @@ class WorkSession:
             self.control.current["id"]
         )
         window, pending = await self.execution_evidence()
+        receipts = await self._unobserved_receipts()
         from yuki.runtime.foreground import handover
 
         prior = await handover(self.control)
@@ -691,6 +718,7 @@ class WorkSession:
             "original_request": original_request if needs_original else None,
             "context_note": note,
             "execution_evidence": window,
+            **({"unobserved_receipts": receipts} if receipts else {}),
             **({"subtasks": subtasks} if subtasks else {}),
             "instruction": (
                 "继续原目标，按回执接续；原文按需回读。业务续跑只保留当前聊天、"
@@ -1149,6 +1177,22 @@ class WorkSession:
             await self.control.retire_accepted()
         self.progress["interrupted_dispatch"] = True
         self.interrupted_batch = False
+
+    async def save_failed_request(self) -> None:
+        """The paired checkpoint owns this batch even though the model failed.
+
+        A new arrival must still wake the Work. Only retire the batch included
+        in this request, in the transaction that makes it recoverable.
+        """
+        attempt = self.control.staged_attempt
+
+        async def retire(writer: AsyncSession) -> None:
+            if attempt is not None:
+                await self.control.repository.consume(self.control.lease, attempt, writer=writer)
+
+        await self.save("paired", publication=retire if attempt is not None else None)
+        self.control.staged_attempt = None
+        self.control.staged_public_inputs = {}
 
     async def save(
         self,

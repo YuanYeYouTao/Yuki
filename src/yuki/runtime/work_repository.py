@@ -1713,8 +1713,10 @@ class WorkRepository:
             # Mailbox transport state is private. The request reports disposition.
             notify_only(session, self.database.commit_hints.internal_commit)
 
-    async def consume(self, lease: WorkLease, attempt_id: str) -> None:
-        async with self.database.immediate_session() as session:
+    async def consume(
+        self, lease: WorkLease, attempt_id: str, *, writer: AsyncSession | None = None
+    ) -> None:
+        async with optional_session(self.database, writer, write=True) as session:
             await self._assert_lease(session, lease)
             await session.execute(
                 update(inputs)

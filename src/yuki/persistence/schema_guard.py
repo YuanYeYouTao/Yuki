@@ -69,6 +69,7 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
             "activation_id",
             "coordinator_version",
             "interrupted_request",
+            "decision_failure",
             "unit_key",
             "target_hint",
             "basis_json",

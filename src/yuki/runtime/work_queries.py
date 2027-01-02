@@ -37,6 +37,7 @@ from yuki.runtime.work_query_schema import (
     user_request_root,
     work_statuses,
 )
+from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkLease, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS, WorkSource
@@ -92,6 +93,36 @@ async def request_texts(
         )
     )
     return {str(identity): content for identity, content in rows if content}
+
+
+async def _failure_evidence(reader: AsyncSession, item: dict[str, Any]) -> None:
+    """Only for the caller's scoped Work. A subsequent management exit is distinct."""
+    if item["state"] != "failed":
+        return
+    code = func.json_extract(recovery.c.failure_json, "$.code")
+    row = (
+        (
+            await reader.execute(
+                select(
+                    code.label("code"),
+                    recovery.c.stage,
+                    func.json_extract(recovery.c.failure_json, "$.diagnostics.http_status").label(
+                        "http_status"
+                    ),
+                )
+                .join(work, work.c.id == recovery.c.work_id)
+                .where(
+                    recovery.c.work_id == item["work_id"],
+                    recovery.c.exit_reason == "failed",
+                    work.c.reason == code,
+                )
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if row:
+        item["failure"] = {key: value for key, value in row.items() if value is not None}
 
 
 class WorkQueries:
@@ -329,6 +360,7 @@ class WorkQueries:
                             progress_reason="original_private_source_not_authorized",
                         )
                     else:
+                        await _failure_evidence(session, result)
                         if type(limit) is not int or not 1 <= limit <= 50:
                             raise ValueError("invalid_work_query_limit")
                         query = select(effects).where(effects.c.work_id == work_id)
@@ -645,6 +677,7 @@ class WorkQueries:
         result = {}
         if named is not None:
             goal = dict(named)
+            await _failure_evidence(session, goal)
             if goal["goal_complete"]:
                 goal.pop("goal_complete")
             result["recent_work"] = goal
@@ -652,6 +685,7 @@ class WorkQueries:
             recent = result["recent_work"]
         else:
             recent = execution
+            await _failure_evidence(session, recent)
             result["recent_execution"] = recent
         recent["recent_steps"] = steps
         return result

@@ -26,9 +26,11 @@ from yuki.domain.messages import (
     ToolFunction,
 )
 from yuki.llm.base import (
+    LLMError,
     LLMInvalidRequestError,
     LLMInvalidResponseError,
     LLMMalformedFunctionCallError,
+    LLMQuotaExhaustedError,
     LLMUnsupportedFeatureError,
     ProviderModel,
 )
@@ -56,6 +58,20 @@ class GeminiProvider(JSONHTTPProvider):
 
     def _request_headers(self) -> dict[str, str]:
         return {**self._headers, **({"x-goog-api-key": self._api_key} if self._api_key else {})}
+
+    def _decode(self, response: httpx.Response) -> tuple[Any, LLMError | None]:
+        body, rejection = super()._decode(response)
+        # GenerateContent reports depleted prepaid credits with 402. The same
+        # RESOURCE_EXHAUSTED on 429 is a rate limit. A proxy's bare 402 is ambiguous.
+        if response.status_code == 402 and rejection is not None:
+            match body:
+                case {"error": {"code": 402, "status": "RESOURCE_EXHAUSTED"}} if not body.get(
+                    "candidates"
+                ):
+                    rejection = LLMQuotaExhaustedError(
+                        str(rejection), diagnostics=rejection.diagnostics
+                    )
+        return body, rejection
 
     def _parse_models(self, payload: Any) -> list[ProviderModel]:
         if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):

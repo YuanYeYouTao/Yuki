@@ -13,6 +13,7 @@ from yuki.automation.context import AutomationBindError, bind_automation_convers
 from yuki.automation.control_context import resolve_execution_identity
 from yuki.automation.models import AutomationRecord, RunStatus
 from yuki.automation.repository import AutomationRepository
+from yuki.automation.run_delivery import read_run_deliveries
 from yuki.automation.task_spec import TaskSpec
 from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
@@ -21,6 +22,7 @@ from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.conversations import ConversationScope
 from yuki.identity.db_models import IdentityBindingModel, PresenceModel
+from yuki.llm.base import LLMError
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.activation_outcome import recorded_model_requests
 from yuki.runtime.lease_heartbeat import supervise_lease
@@ -35,6 +37,20 @@ from yuki.services.turn_coordinator import ConversationTurnCoordinator
 from yuki.time.service import TimeContextService
 
 logger = logging.getLogger(__name__)
+
+
+def _first_request_refused(control: WorkControl, error: LLMError) -> bool:
+    """One Main request can have multiple physical attempts across fallback profiles."""
+    physical = error.diagnostics.get("physical_request_count")
+    return (
+        control.current is None
+        and control.session is not None
+        and control.session.sequence == 1
+        and not control.tools_started
+        and type(physical) is int
+        and physical > 0
+        and physical == error.diagnostics.get("not_accepted_request_count")
+    )
 
 
 class AutomationWorker:
@@ -367,6 +383,36 @@ class AutomationWorker:
                             },
                             finished_at=self._time.clock.now(),
                         )
+                except LLMError as exc:
+                    if (
+                        activation is None
+                        or run is None
+                        or not _first_request_refused(control, exc)
+                    ):
+                        raise
+                    # Confirm the absence of effects by the original occurrence and
+                    # Social owners. A later provider failure cannot erase a send.
+                    summary = {
+                        "provider_outcome": "not_accepted",
+                        "messages_sent_semantics": "social_successful_parts",
+                    }
+                    (observed,) = await read_run_deliveries(
+                        self._repository._database,
+                        (run.model_copy(update={"result_summary": summary}),),
+                    )
+                    if observed.delivery["evidence"] != "no_send_recorded":
+                        raise
+                    summary["delivery_evidence"] = observed.delivery["evidence"]
+                    await self._repository.finish_run(
+                        run.id,
+                        status=RunStatus.FAILED,
+                        llm_calls=control.requests_started,
+                        tool_calls=0,
+                        messages_sent=0,
+                        error_category=type(exc).__name__,
+                        summary=summary,
+                        finished_at=self._time.clock.now(),
+                    )
                 finally:
                     if activation is None:
                         await self._works.release(lease)
