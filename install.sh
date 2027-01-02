@@ -62,11 +62,11 @@ done
 printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "version must use X.Y.Z"
 case "$PROFILE" in ''|lite|headless|desktop) ;; *) fail "unknown profile: $PROFILE" ;; esac
 if [ "$YES" = false ]; then
-    [ -t 0 ] && [ -t 1 ] || fail "no terminal: pass --yes (and --profile, --answers for a first install)"
+    [ -t 0 ] && [ -t 1 ] || fail "no terminal: download and run 'sh install.sh' from a terminal, or pass --yes (and --profile, --answers for a first install)"
 fi
 
-command -v docker >/dev/null 2>&1 || fail "Docker is not installed"
-docker compose version >/dev/null 2>&1 || fail "the Docker Compose CLI plugin is not available"
+command -v docker >/dev/null 2>&1 || fail "Docker is not installed (see https://docs.docker.com/get-started/get-docker/)"
+docker compose version >/dev/null 2>&1 || fail "the Docker Compose CLI plugin is not available (see https://docs.docker.com/compose/install/)"
 docker info >/dev/null 2>&1 || fail "Docker Engine is not running"
 [ "$(docker info --format '{{.OSType}}')" = linux ] || fail "Docker must be running Linux containers"
 case "$(docker info --format '{{.Architecture}}')" in
@@ -128,7 +128,18 @@ env_value() {
 }
 set_env() {
     if [ -f .env ] && grep -q "^$1=" .env; then
-        sed "s|^$1=.*|$1=$2|" .env > .env.next && cat .env.next > .env && rm -f .env.next
+        YUKI_ENV_KEY="$1" YUKI_ENV_VALUE="$2" awk '
+            BEGIN {
+                key = ENVIRON["YUKI_ENV_KEY"]
+                val = ENVIRON["YUKI_ENV_VALUE"]
+                prefix = key "="
+            }
+            index($0, prefix) == 1 {
+                print prefix val
+                next
+            }
+            { print }
+        ' .env > .env.next && cat .env.next > .env && rm -f .env.next
     else
         printf '%s=%s\n' "$1" "$2" >> .env
     fi

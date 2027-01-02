@@ -501,8 +501,60 @@ def test_shell_installer_without_terminal_or_yes_refuses_before_writing(tmp_path
         text=True,
         timeout=30,
     )
-    assert completed.returncode != 0 and "--yes" in completed.stderr
+    assert completed.returncode != 0
+    assert "sh install.sh" in completed.stderr and "--yes" in completed.stderr
     assert not target.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX installer")
+def test_shell_installer_reports_docker_install_link_when_missing(tmp_path):
+    import shutil
+
+    no_docker_bin = tmp_path / "no-docker-bin"
+    no_docker_bin.mkdir()
+    for tool in ("grep", "cat", "awk"):
+        located = shutil.which(tool)
+        if located:
+            (no_docker_bin / tool).symlink_to(located)
+    target = tmp_path / "new"
+    completed = subprocess.run(
+        ["/bin/sh", str(ROOT / "install.sh"), "--yes", "--dir", str(target)],
+        env={**os.environ, "PATH": str(no_docker_bin)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode != 0
+    assert "Docker is not installed" in completed.stderr
+    assert "https://docs.docker.com/get-started/get-docker/" in completed.stderr
+    assert not target.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX installer")
+def test_shell_installer_set_env_preserves_literal_special_characters(tmp_path):
+    script = (ROOT / "install.sh").read_text(encoding="utf-8")
+    start = script.index("set_env() {")
+    end = script.index("\n}\n", start) + 3
+    set_env_fn = script[start:end]
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("KEEP=1\nYUKI_CHARACTER_NAME=old\nOTHER=2\n", encoding="utf-8")
+    value = r"Yuki|A&B\C"
+
+    completed = subprocess.run(
+        ["sh", "-eu", "-c", set_env_fn + '\nset_env YUKI_CHARACTER_NAME "$1"', "_", value],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert env_file.read_text(encoding="utf-8").splitlines() == [
+        "KEEP=1",
+        f"YUKI_CHARACTER_NAME={value}",
+        "OTHER=2",
+    ]
 
 
 @pytest.mark.parametrize("platform", ["linux/amd64", "linux/arm64"])
