@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from yuki.runtime.work_control import WorkControl
     from yuki.runtime.work_repository import WorkRepository
+    from yuki.services.context_boundary import Publication
 
 
 @dataclass(frozen=True, slots=True)
@@ -659,10 +660,67 @@ async def restore_unread_wait(
         await writer.execute(move_work(work.c.id == owner, state="waiting_user", reason=None))
 
 
-async def forward_input(
-    control: WorkControl, target: str, event_id: int, text: str | None, call_key: str
+async def _previous_transfer(
+    reader: AsyncSession, control: WorkControl, target: str, event_id: int
 ) -> dict[str, Any]:
-    """Send the selected instruction, independently of any preceding tool calls."""
+    """An old event cannot issue another instruction. Return its scoped receipt only."""
+    from yuki.runtime.work_queries import WorkQueries
+
+    visible = WorkQueries._scoped(
+        select(work.c.id), control.lease, control.source, local=True
+    ).where(work.c.id == target)
+    row = (
+        await reader.execute(
+            select(inputs.c.id, inputs.c.state, work.c.state.label("work_state"), work.c.reason)
+            .join(work, work.c.id == inputs.c.work_id)
+            .join(Event, Event.id == inputs.c.event_id)
+            .where(
+                inputs.c.source_key == f"resume:{target}:{event_id}",
+                inputs.c.event_id == event_id,
+                inputs.c.work_id.in_(visible),
+                Event.suppression_status == "keeper",
+                same_person_condition(Event.author_person_id, control.source.actor_person_id),
+            )
+        )
+    ).first()
+    if row is None:
+        raise ValueError("resume_work_not_authorized")
+    return {
+        "status": "already_transferred",
+        "id": target,
+        "event_id": event_id,
+        "input_id": row.id,
+        "input_state": row.state,
+        "work_state": row.work_state,
+        "reason": row.reason,
+    }
+
+
+async def _prior_input(
+    reader: AsyncSession,
+    control: WorkControl,
+    key: str,
+    target: str,
+    event_id: int,
+    text: str | None,
+) -> dict[str, Any] | None:
+    prior = (
+        (await reader.execute(select(inputs).where(inputs.c.source_key == key))).mappings().first()
+    )
+    if prior is None:
+        return None
+    if (
+        prior["work_id"] != target
+        or prior["event_id"] != event_id
+        or (text is not None and json.loads(prior["payload_json"])["text"] != text)
+    ):
+        raise WorkConflict("work_input_conflict")
+    if text is None and prior["state"] != "pending":
+        return await _previous_transfer(reader, control, target, event_id)
+    return _acknowledge(control, target, event_id, prior["id"], text)
+
+
+def _input_origin(control: WorkControl, text: str | None) -> int | None:
     trigger = control.foreground_event_id if control.current else control.source.trigger_event_id
     if (
         text is not None
@@ -677,13 +735,23 @@ async def forward_input(
         or (text is not None and not text.strip())
     ):
         raise ValueError("resume_work_not_authorized")
+    return trigger
+
+
+async def forward_input(
+    control: WorkControl,
+    target: str,
+    event_id: int,
+    text: str | None,
+    call_key: str,
+    *,
+    change_route: Publication | None = None,
+) -> dict[str, Any]:
+    """Send the selected instruction, independently of any preceding tool calls."""
+    trigger = _input_origin(control, text)
     repo = control.repository
     parent = control.current["id"] if control.current else None
-    if event_id != trigger and event_id not in control.presented_events:
-        # An earlier round of this Work showed it; it is still hers to hand over.
-        async with repo.database.read_session() as reader:
-            if parent is None or not await is_closed(reader, parent, event_id):
-                raise ValueError("resume_work_not_authorized")
+    interrupted = text is None and event_id in control.interrupted_events
     if parent == target:
         raise ValueError("work_already_active_use_update")
     # Fragments of a single message may describe several independent goals.
@@ -697,27 +765,39 @@ async def forward_input(
         )
     )
     async with repo.database.read_session() as reader:
-        prior = (
-            (await reader.execute(select(inputs).where(inputs.c.source_key == key)))
-            .mappings()
-            .first()
-        )
+        old = not interrupted and event_id != trigger and event_id not in control.presented_events
+        if old and (parent is None or not await is_closed(reader, parent, event_id)):
+            if text is None:
+                return await _previous_transfer(reader, control, target, event_id)
+            raise ValueError("resume_work_not_authorized")
+        if interrupted and not await OrdinaryAdmissionRepository(repo.database).current_admissions(
+            control.lease.conversation_id, control.lease.generation, (event_id,), session=reader
+        ):
+            raise ValueError("resume_work_not_authorized")
+        prior = await _prior_input(reader, control, key, target, event_id, text)
         if prior:
-            if (
-                prior["work_id"] != target
-                or prior["event_id"] != event_id
-                or (text is not None and json.loads(prior["payload_json"])["text"] != text)
-            ):
-                raise WorkConflict("work_input_conflict")
-            return _acknowledge(control, target, event_id, prior["id"], text)
+            return prior
         plan = await _own_instruction(reader, control, target, event_id, whole=text is None)
     if plan is None:
+        if change_route:
+            raise ValueError("resume_work_not_authorized")
         answered = await _hand_answer(control, target, event_id)
         if answered is None:
             raise ValueError("resume_work_not_authorized")
         return answered
-    result = await _transfer(control, plan, text, key, call_key, from_trigger=event_id == trigger)
-    return _acknowledge(control, target, event_id, result, text)
+    result = await _transfer(
+        control,
+        plan,
+        text,
+        key,
+        call_key,
+        from_trigger=event_id == trigger or interrupted,
+        change_route=change_route,
+    )
+    receipt = _acknowledge(control, target, event_id, result, text)
+    if change_route:
+        receipt["model_route"] = "current"
+    return receipt
 
 
 async def _own_instruction(
@@ -766,12 +846,16 @@ async def _hand_answer(control: WorkControl, target: str, event_id: int) -> dict
             question
             for question, already in rows
             if not already
+            and question < event_id
             and (owner := await question_owner(reader, question)) is not None
             and await was_asked(reader, owner, author)
         ]
-    if not answered:
+    if not answered and waiting:
         async with repo.database.immediate_session() as writer:
             await repo._assert_lease(writer, control.lease)
+            # A withdrawal between the read and the claim must leave the question open.
+            if not await asked_answers(writer, (event_id,)):
+                return None
             answered = await WorkWaitRepository(repo).answer(writer, target, event_id, waiting)
     if not answered:
         return None
@@ -795,6 +879,7 @@ async def _transfer(
     call_key: str,
     *,
     from_trigger: bool,
+    change_route: Publication | None,
 ) -> int:
     repo = control.repository
     parent = control.current["id"] if control.current else None
@@ -811,6 +896,8 @@ async def _transfer(
         if payload is None:
             if not await _current(writer, plan):
                 raise ValueError("version_conflict")
+            if change_route:
+                await change_route(writer)
             result = await repo.enqueue(
                 plan.conversation,
                 plan.generation,

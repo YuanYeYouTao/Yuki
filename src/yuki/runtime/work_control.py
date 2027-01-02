@@ -104,6 +104,9 @@ _ERROR_MESSAGES = {
     "worker_already_registered": "子任务已经登记，直接推进；修改目标用 update。",
     "resume_requires_neutral_foreground": "当前目标的补充用 update，恢复另一工作请指定其 id。",
     "resume_work_not_authorized": "该任务已结束或无权恢复。",
+    "work_route_requires_paired_failure": (
+        "切换后续模型只适用于调用已结清的失败根任务。待配对调用和协议暂停须按原链处理。"
+    ),
     "work_input_event_required": "有多个候选输入，请用 event_id 指明实际交办的那一条。",
     "work_already_active_use_update": "当前已有任务；同一目标用 update 修改，不重复 start。",
     "independent_work_requires_new_user_input": "只有新的用户消息才能另起一项独立任务。",
@@ -212,6 +215,8 @@ def task_view(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": _iso(row.get("created_at")),
         "updated_at": _iso(row.get("updated_at")),
     }
+    if row.get("failure"):
+        view["failure"] = row["failure"]
     if row.get("has_children"):
         view["children"] = {"parent": row["work_id"], "status": "all"}
     if row.get("model_requests") or row.get("tool_calls"):
@@ -375,6 +380,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "（默认当前任务，text 写原因；对编码 Agent 子任务即取消原生回合并结束关系）；"
                 "pause 暂停指定任务及其 Yuki 工作者的自主推进，保留在途运行和等待；"
                 "resume 恢复 id 指定的任务，子任务可在 text 附新要求；"
+                "queued 只表示已接纳，already_transferred 是原转交回执。"
                 "release 只结束对编码 Agent 子任务的拥有，在回合结束后交还会话，不取消原生"
                 "工作。对观察，cancel 与 release 都只是停止观察。"
             ),
@@ -398,6 +404,14 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                     },
                     "id": {"type": "string", "maxLength": 36},
                     "goal": string,
+                    "model_route": {
+                        "type": "string",
+                        "enum": ["current"],
+                        "description": (
+                            "仅 resume。失败根任务原模型不可用时，current 让后续请求使用"
+                            "当前主备链，保留原工作与回执。省略沿原链。只唤醒时无需旧 event_id。"
+                        ),
+                    },
                     "conversation_id": {"type": "string", "description": "move 选定本人私聊入口"},
                     "previous_id": {
                         "type": "string",
@@ -557,6 +571,8 @@ class WorkControl:
     # Events actually presented in this activation. Replaying a response also
     # restores its source IDs from the durable journal.
     presented_events: set[int] = field(default_factory=set)
+    # A private first decision that never returned is not a Work interjection.
+    interrupted_events: set[int] = field(default_factory=set)
     # A scheduled wake reuses the original Work source, but has no new speaker.
     foreground_event_id: int | None = None
     recovery_deferred: bool = False
@@ -1152,6 +1168,10 @@ class WorkControl:
                 self.session.event_ids.extend(signal_events)
                 self.presented_events.update(presented)
                 self.session.input_ids.append(item["id"])
+                if item["kind"] in ("subagent", "completion"):
+                    # Delivery to this Work and a model seeing the receipt are
+                    # separate facts. Carry only the inbox reference until response.
+                    self.session.progress.setdefault("unobserved_receipts", []).append(item["id"])
                 if item["event_id"] is not None:
                     self.presented_events.add(item["event_id"])
                     self.session.event_ids.append(item["event_id"])
@@ -1610,12 +1630,21 @@ class WorkControl:
         action = args["action"]
         target = args.get("id")
         text = args.get("text")
+        change_route = None
+        if "model_route" in args:
+            from yuki.runtime.work_journal import WorkJournal
+
+            if action != "resume" or not target or self.source.origin != "user_message":
+                raise ValueError("work_route_requires_paired_failure")
+            change_route = await WorkJournal.prepare_current_route(self, target)
         if action == "move":
             return await self._move(args, call_key, invocation)
         if action == "resume" and target and args.get("event_id") is not None:
             from yuki.runtime.work_replies import forward_input
 
-            return await forward_input(self, target, args["event_id"], text, call_key)
+            return await forward_input(
+                self, target, args["event_id"], text, call_key, change_route=change_route
+            )
         if target is not None and action in {"cancel", "resume", "release", "pause"}:
             from yuki.external_agents.subtasks import manage_external, record_executor
 
@@ -1690,6 +1719,8 @@ class WorkControl:
                 try:
                     async with self.repository.database.immediate_session() as writer:
                         await self.repository._assert_lease(writer, self.lease)
+                        if change_route:
+                            await change_route(writer)
                         _revision, state = await manage_work(
                             writer,
                             target,
@@ -1702,7 +1733,12 @@ class WorkControl:
                 # Its own write ends what this activation read.
                 self.observed_revisions.pop(target, None)
                 if wake:
-                    return {"id": target, "status": state, "input_delivered": False}
+                    return {
+                        "id": target,
+                        "status": state,
+                        "input_delivered": False,
+                        **({"model_route": "current"} if change_route else {}),
+                    }
                 return {"id": target, "status": state}
         if self.lease.work_id and action == "start":
             raise ValueError("worker_already_registered")
@@ -2440,7 +2476,7 @@ class WorkControl:
             state.update(work_id=active["id"], goal=active["goal"])
         return state
 
-    async def runtime_state(self) -> dict[str, Any]:
+    async def runtime_state(self, *, private: bool = False) -> dict[str, Any]:
         """Append fresh scoped facts without replacing any submitted request prefix."""
         state = self.activation_state()
         active = self.current
@@ -2457,6 +2493,25 @@ class WorkControl:
             if active is None:
                 queries = WorkQueries(self.repository)
                 state.update(await queries.recent(reader, self.lease, self.source))
+                actor, trigger = self.source.actor_person_id, self.source.trigger_event_id
+                if private and actor and trigger and takes_messages(self.source):
+                    from yuki.conversation.ordinary_admission import OrdinaryAdmissionRepository
+
+                    interrupted = await OrdinaryAdmissionRepository(
+                        self.repository.database
+                    ).interrupted_private(
+                        reader, self.lease.conversation_id, self.lease.generation, actor, trigger
+                    )
+                    self.interrupted_events = set(interrupted)
+                    if interrupted:
+                        state["interrupted_private_inputs"] = [
+                            {"event_id": event_id, "failure": reason}
+                            for event_id, reason in interrupted.items()
+                        ]
+                        state["interrupted_private_inputs_note"] = (
+                            "本人这些消息的首轮模型请求未返回决定。按原事件核对，"
+                            "可用 manage_task(action=resume, id, event_id) 交回原工作。"
+                        )
         return state
 
     async def settle(self, *, pending_inputs: bool) -> None:

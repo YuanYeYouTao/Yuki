@@ -23,6 +23,7 @@ from yuki.capabilities.coordinator import (
     CoordinatedToolResult,
 )
 from yuki.concurrency import RequestCancelledError
+from yuki.conversation.ordinary_admission import OrdinaryAdmissionRepository
 from yuki.domain.messages import (
     ChatImage,
     ChatMessage,
@@ -452,6 +453,13 @@ class TurnExecution:
             settlement=self,
         )
         assert isinstance(result, AgentRunResult)
+        control = self.state.control
+        if control and control.interrupted_events and self.state.response_observation:
+            # A prepared answer may still be truncated or fail before dispatch.
+            # Only the settled turn retires the exact events it was shown.
+            await OrdinaryAdmissionRepository(control.repository.database).observed_private(
+                control.interrupted_events
+            )
         return result
 
     async def restore_compact_receipt(self) -> AgentRunResult | None:  # noqa: C901, PLR0912
@@ -759,6 +767,24 @@ class TurnExecution:
                     raise
                 # Nothing was reserved or sent: validation is admission's first step.
                 self.state.withheld_media.update(withheld)
+            except LLMError as exc:
+                await self._interrupt_private(request_index, exc)
+                raise
+
+    async def _interrupt_private(self, request_index: int, exc: LLMError) -> None:
+        control = self.state.control
+        if (
+            request_index == 0
+            and control is not None
+            and control.current is None
+            and self.runtime.current_group_id is None
+            and (trigger := control.source.trigger_event_id)
+            and not self.state.native_events
+            and not isinstance(exc, LLMNativeToolError)
+        ):
+            await OrdinaryAdmissionRepository(control.repository.database).interrupt_private(
+                trigger, type(exc).__name__
+            )
 
     def _withheld_observations(
         self, exc: MediaSourceUnavailable
@@ -933,7 +959,7 @@ class TurnExecution:
                 if receipts is not None:
                     await receipts.confirm()
             if self.state.control is not None and self.state.control.session is not None:
-                await self.state.control.session.save("paired")
+                await self.state.control.session.save_failed_request()
             self.runner._record_failure_usage(
                 self.tools, tool_calls=self.state.calls_used, model_requests=request_index + 1
             )
@@ -958,7 +984,7 @@ class TurnExecution:
                     or not isinstance(exc, (LLMInvalidResponseError, LLMIncompleteResponseError))
                 )
             ):
-                await self.state.control.session.save("paired")
+                await self.state.control.session.save_failed_request()
             raise
         response = await self.observe_response(
             request_index,
@@ -1053,7 +1079,11 @@ class TurnExecution:
             replace(message, content=f"\n\n{message.content or ''}\n\n", chat_span=(0, 0))
             for message in host
         )
-        state = await control.runtime_state() if control is not None else {}
+        state = (
+            await control.runtime_state(private=self.runtime.current_group_id is None)
+            if control is not None
+            else {}
+        )
         self.state.presented_work_id = state.get("work_id")
         participation = await self._participation_context(0)
         if participation:
@@ -1618,6 +1648,7 @@ class TurnExecution:
                 self.state.control.session.progress.pop("provider_pause_replay", None)
             if response.prompt_tokens is not None:
                 self.state.control.session.progress["context_tokens"] = response.prompt_tokens
+            self.state.control.session.progress.pop("unobserved_receipts", None)
             observations = self.state.control.session.progress.setdefault("model_observations", [])
             self.state.response_observation["sequence"] = self.state.control.session.sequence
             observations.append(self.state.response_observation)
@@ -1653,7 +1684,9 @@ class TurnExecution:
         if response.incomplete_reason != "pause_turn":
             # A paid incomplete response buys no correction request; the paired
             # receipts let an explicit resume continue from here.
-            raise LLMIncompleteResponseError("provider response was incomplete")
+            error = LLMIncompleteResponseError("provider response was incomplete")
+            await self._interrupt_private(request_index, error)
+            raise error
         if response.continuation is None:
             raise LLMIncompleteResponseError("paused provider response has no resumable checkpoint")
         # Resume the paid server tool using its original checkpoint. The main

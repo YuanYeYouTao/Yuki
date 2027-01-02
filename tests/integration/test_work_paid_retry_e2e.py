@@ -619,4 +619,4 @@ async def test_bad_request_without_usage_keeps_its_paired_path(database, tmp_pat
     RESULTS[f"R12_bad_request_without_positive_usage[{case}]"] = facts
     assert head.requests == 1 and facts["failure_code"] == "LLMInvalidRequestError"
     assert facts["journal_phase"] == "paired" and facts["cold_load"] == "loadable"
-    assert facts["mailbox_states"] == ["staged"]
+    assert facts["mailbox_states"] == ["consumed"] and not facts["immediate_retry"]

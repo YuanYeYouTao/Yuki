@@ -14,6 +14,13 @@ class OrdinaryTurnAdmissionModel(Base):
             "interrupted_request",
             sqlite_where=text("interrupted_request IS NOT NULL"),
         ),
+        Index(
+            "ix_ordinary_decision_failure",
+            "conversation_id",
+            "generation",
+            "event_id",
+            sqlite_where=text("decision_failure IS NOT NULL"),
+        ),
         CheckConstraint("generation >= 1 AND coordinator_version >= 0"),
         CheckConstraint("route IN ('ordinary', 'work')"),
     )
@@ -40,3 +47,4 @@ class OrdinaryTurnAdmissionModel(Base):
     )
     created: Mapped[float] = mapped_column(Float, nullable=False)
     interrupted_request: Mapped[str | None] = mapped_column(String(256))
+    decision_failure: Mapped[str | None] = mapped_column(String(128))

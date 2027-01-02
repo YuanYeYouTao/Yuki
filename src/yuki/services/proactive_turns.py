@@ -20,7 +20,9 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select, update
@@ -41,12 +43,16 @@ from yuki.identity.person_identity import (
     same_person_id,
 )
 from yuki.identity.routing import RouteSendError
+from yuki.llm.base import LLMError
+from yuki.model_runtime.db_models import ModelInvocationModel
+from yuki.model_runtime.models import ModelRequestKind, ModelTask
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.proactive_schema import proactive_turns
 from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import TurnSupersededError
 from yuki.social.db_models import SocialOperationModel
+from yuki.social.models import SocialError
 from yuki.social.repository import (
     SUMMARY_COLUMNS,
     delivery_summary,
@@ -54,6 +60,7 @@ from yuki.social.repository import (
     part_views,
     sequence_prefix,
 )
+from yuki.social.service import SocialContext, SocialService
 
 if TYPE_CHECKING:
     from yuki.admin.config_service import RuntimeConfigService
@@ -69,6 +76,9 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 2
 #: Tells a person about their own stopped tasks; every other kind reports to superusers.
 OWN_TASKS_KIND = "own_tasks"
+WATCHDOG_KIND = "watchdog"
+# A Host notice about a blocked model, distinct from a report written by Main.
+_MODEL_ALERT = "watchdog-model-outage"
 #: The Social receipt actions a ``send`` records (single, split parent, file caption).
 _SEND_ACTIONS = ("send_message", "send_message_sequence", "send_file_caption")
 
@@ -122,6 +132,16 @@ async def validate_proactive_turn(
             raise PermissionError("proactive_turn_changed")
         if not await _may_receive(reader, row["source_kind"], row["person_id"]):
             raise PermissionError("proactive_recipient_changed")
+        if not admitted:
+            person_id = await current_person_id(reader, row["person_id"])
+            route = await reader.get(PersonActiveRouteModel, person_id)
+            if (
+                route is None
+                or route.paused
+                or route.identity_binding_id != conversation.identity_binding_id
+                or route.presence_id != presence_id
+            ):
+                raise PermissionError("proactive_route_changed")
 
 
 def turn_source_key(conversation_id: str, turn_id: str) -> str:
@@ -140,6 +160,8 @@ class ProactivePrivateTurns:
         concurrency: ConcurrencyManager,
         runtime_config: RuntimeConfigService,
         generate: Callable[..., Awaitable[Any]],
+        social: SocialService,
+        chat_head: Callable[[], str],
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.database = database
@@ -149,11 +171,30 @@ class ProactivePrivateTurns:
         self._concurrency = concurrency
         self._config = runtime_config
         self._generate = generate
+        self._social = social
+        self._chat_head = chat_head
         self._clock = clock
         self._sources: dict[str, ProactiveSource] = {}
 
     def register(self, kind: str, source: ProactiveSource) -> None:
         self._sources[kind] = source
+
+    async def main_success_after(self, reader: AsyncSession, since: float) -> float | None:
+        """An actual reply on the current chain, including its backup. Never probe."""
+        model = ModelInvocationModel
+        latest = await reader.scalar(
+            select(model.created_at)
+            .where(
+                model.task == ModelTask.CHAT_AGENT.value,
+                model.created_at > datetime.fromtimestamp(since, UTC),
+                model.route_head_id == self._chat_head(),
+                model.request_kind == ModelRequestKind.MAIN.value,
+                model.success.is_(True),
+            )
+            .order_by(model.created_at.desc())
+            .limit(1)
+        )
+        return latest.replace(tzinfo=UTC).timestamp() if latest is not None else None
 
     @staticmethod
     async def enqueue(session: AsyncSession, person_id: str, kind: str, now: float) -> str:
@@ -312,7 +353,12 @@ class ProactivePrivateTurns:
                         type(exc).__name__,
                         exc_info=exc,
                     )
-                    return await self._finish(turn_id, conversation.id, type(exc).__name__)
+                    return await self._finish(
+                        turn_id,
+                        conversation.id,
+                        type(exc).__name__,
+                        {"model_failure": True} if isinstance(exc, LLMError) else None,
+                    )
         failure = result.outcome.failure if result.outcome is not None else None
         summary = {
             "model_requests": result.model_requests,
@@ -381,26 +427,90 @@ class ProactivePrivateTurns:
         context = {"origin": TurnOrigin.PROACTIVE_PRIVATE.value, "proactive_turn_id": turn_id}
         context.update(material)
         context.update(reply_hint())
-        return await self._generate(
-            content=source.content,
-            identity=identity,
-            runtime=await self._config.snapshot(),
-            turn_token=token,
-            turn_snapshot=snapshot,
-            before_model_request=validate,
-            source_runtime=ToolRuntime(
-                inbound=None,
-                actor_context=actor,
-                actor_is_superuser=False,
+        try:
+            return await self._generate(
+                content=source.content,
+                identity=identity,
+                runtime=await self._config.snapshot(),
+                turn_token=token,
+                turn_snapshot=snapshot,
+                before_model_request=validate,
+                source_runtime=ToolRuntime(
+                    inbound=None,
+                    actor_context=actor,
+                    actor_is_superuser=False,
+                    conversation_key=key,
+                    execution_id=actor.execution_id,
+                    origin=TurnOrigin.PROACTIVE_PRIVATE,
+                    conversation_id=state.id,
+                    scope_type=ScopeType.PRIVATE,
+                    external_target_id=resolved.external_target_id,
+                    before_delivery=check_turn,
+                    send_only=row["source_kind"] == OWN_TASKS_KIND,
+                    activation_context=lambda: context,
+                ),
+            )
+        except LLMError as exc:
+            if row["source_kind"] == WATCHDOG_KIND and row["attempts"] + 1 == MAX_ATTEMPTS:
+                with suppress(SocialError, RouteSendError, TurnSupersededError):
+                    await self._model_alert(
+                        row,
+                        actor,
+                        token,
+                        key,
+                        check_turn,
+                        type(exc).__name__,
+                        material["watchdog"]["issues_total"],
+                    )
+            raise
+
+    async def _model_alert(
+        self,
+        row: Mapping[Any, Any],
+        actor: ToolActor,
+        token: Any,
+        key: str,
+        check_turn: Callable[[], None],
+        category: str,
+        count: int,
+    ) -> None:
+        """Notify the administrator of the outage, without claiming the actual report."""
+        conversation_id = actor.conversation_id
+        assert conversation_id is not None
+        sends = await self._receipts(conversation_id, row["id"])
+        if any(receipt["status"] != "failed" for receipt in sends.values()):
+            return
+        async with self.database.read_session() as reader:
+            # A later batch during the same outage must not repeat a notice,
+            # including one whose delivery is still uncertain.
+            turn = proactive_turns.c
+            last = await reader.scalar(
+                select(turn.started)
+                .where(
+                    turn.person_id == row["person_id"],
+                    func.json_extract(turn.result_json, "$.model_alert.status") != "failed",
+                )
+                .order_by(turn.started.desc())
+                .limit(1)
+            )
+            if last is not None and await self.main_success_after(reader, last) is None:
+                return
+        check_turn()
+        await self._social.execute(
+            "send",
+            {"text": f"看门狗的模型请求失败（{category}），本批 {count} 项问题尚未报告。"},
+            SocialContext(
+                turn_id=turn_source_key(conversation_id, row["id"]),
+                call_id=_MODEL_ALERT,
+                conversation_id=conversation_id,
+                person_refs={"current_speaker": row["person_id"]},
+                origin=actor.origin.value,
+                proactive_turn_id=row["id"],
+                presence_id=actor.presence_id,
+                actor=actor,
+                turn_token=token,
                 conversation_key=key,
-                execution_id=actor.execution_id,
-                origin=TurnOrigin.PROACTIVE_PRIVATE,
-                conversation_id=state.id,
-                scope_type=ScopeType.PRIVATE,
-                external_target_id=resolved.external_target_id,
                 before_delivery=check_turn,
-                send_only=row["source_kind"] == OWN_TASKS_KIND,
-                activation_context=lambda: context,
             ),
         )
 
@@ -452,7 +562,11 @@ class ProactivePrivateTurns:
         summary: dict[str, Any] | None = None,
     ) -> str:
         """A complete independent send stands. Never retry a partially delivered plan."""
-        sends = await self._receipts(conversation_id, turn_id) if conversation_id else []
+        receipts = await self._receipts(conversation_id, turn_id) if conversation_id else {}
+        # The operational alert never settles the original report, even after a crash.
+        if alert := receipts.pop(_MODEL_ALERT, None):
+            summary = {**(summary or {}), "model_failure": True, "model_alert": alert}
+        sends = list(receipts.values())
         statuses = {send["status"] for send in sends}
         reason: str | None = code
         if "succeeded" in statuses:
@@ -472,7 +586,7 @@ class ProactivePrivateTurns:
         )
         return state
 
-    async def _receipts(self, conversation_id: str, turn_id: str) -> list[dict[str, Any]]:
+    async def _receipts(self, conversation_id: str, turn_id: str) -> dict[str, dict[str, Any]]:
         """Keep each original send and its ordered receipt IDs, without copying text."""
         async with self.database.read_session() as reader:
             rows = (
@@ -493,7 +607,7 @@ class ProactivePrivateTurns:
             for item in rows
             if item.action == "send_message_sequence"
         }
-        sends = []
+        sends = {}
         for row in rows:
             if (
                 row.action == "send_message"
@@ -516,7 +630,7 @@ class ProactivePrivateTurns:
                 if "unknown" in statuses
                 else "failed"
             )
-            sends.append({"operation_id": row.id, "status": status, "parts": parts})
+            sends[row.tool_call_id] = {"operation_id": row.id, "status": status, "parts": parts}
         return sends
 
     async def _note(self, turn_id: str, reason: str) -> str:

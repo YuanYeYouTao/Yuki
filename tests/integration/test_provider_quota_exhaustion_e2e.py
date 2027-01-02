@@ -26,16 +26,21 @@ Q3  OpenAI 429 ``rate_limit_exceeded`` is no longer retryable or loses ``Retry-A
 Q4  a 429 without a body (or with a non-JSON body) is no longer a retryable rate limit;
 Q5  Gemini 429 ``RESOURCE_EXHAUSTED`` (no quota identifier) is no longer a rate limit;
 Q6  Anthropic 429 ``rate_limit_error`` is no longer a rate limit;
-Q7  a 402 (DeepSeek, OpenRouter, Gemini, Anthropic ``billing_error``) or Anthropic's 400
-    low-balance body becomes retryable or changes category;
+Q7  a generic 402 or Anthropic's 400 becomes retryable, or Gemini's structured
+    prepayment refusal loses its quota category;
 Q8  in a Work, the quota refusal is queued for another attempt instead of failing the
     Work once with the recorded category (one physical request, budget kept);
 Q9  in a Work, a genuine rate limit stops being re-queued after ``Retry-After``;
-Q10 the fallback rule changes: a 429 quota refusal (an explicit refusal, certainly not
-    accepted) no longer switches to the configured fallback, or a 402 starts switching;
+Q10 a 429 quota refusal or native Gemini prepaid rejection cannot switch, or
+    a generic 402, positive usage, output, or contradictory status switches;
 Q11 the Admin connection test does not report ``quota`` for the production body.
 Q12 a non-HTTP date, decimal or exponent delays Work; a legal zero, multi-day or HTTP
     date is lost; trace omits a single or final hop's retry evidence.
+Q13 a scheduled Main's first refusal obscures a known non-dispatch, a failed
+    fallback loses its budget, or unknown acceptance is called a certain failure;
+Q14 a later occurrence replays the missed reminder, loses its own slot, or
+    delivers more than once after a refusal on the head;
+Q15 a refusal after a real send hides or duplicates that send.
 """
 
 from __future__ import annotations
@@ -52,10 +57,12 @@ import pytest
 from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
+from tests.support.automation_unified_delivery_helpers import sent, setup_run
 from tests.support.social_identity_cases import social_env
 from tests.support.work_sources import message_source
 
 from yuki.admin.model_connections import error_category
+from yuki.automation.repository import failing_automations
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel as Entry
 from yuki.execution_trace.recorder import TraceRecorder, trace_span
@@ -81,6 +88,8 @@ from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.agent_runner import AgentRuntime
 from yuki.services.commands.ops_trace import _events
+
+pytestmark = pytest.mark.usefixtures("loopback_provider")
 
 ARTIFACT = (
     Path(__file__).resolve().parents[2] / "test-results" / "provider-quota-exhaustion-e2e.json"
@@ -121,6 +130,13 @@ GEMINI_402 = {
         "status": "RESOURCE_EXHAUSTED",
     }
 }
+
+
+def gemini_reply(part):
+    return {"candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}]}
+
+
+GEMINI_SEND = gemini_reply({"functionCall": {"name": "send", "args": {"text": "one reminder"}}})
 DEEPSEEK_402 = {
     "error": {
         "message": "Insufficient Balance",
@@ -177,7 +193,26 @@ CASES: dict[str, tuple[str, int, Any, dict[str, str], str, bool]] = {
     "Q6_anthropic_429_rate_limit": ("anthropic_messages", 429, ANTHROPIC_429, {}, RATE, True),
     "Q7_deepseek_402": ("chat_completions", 402, DEEPSEEK_402, {}, "LLMError", False),
     "Q7_openrouter_402": ("chat_completions", 402, OPENROUTER_402, {}, "LLMError", False),
-    "Q7_gemini_402": ("gemini", 402, GEMINI_402, {}, "LLMError", False),
+    "Q7_gemini_402": ("gemini", 402, GEMINI_402, {}, QUOTA, False),
+    "Q7_gemini_gateway": ("gemini", 402, OPENROUTER_402, {}, "LLMError", False),
+    "Q7_gemini_conflict": ("gemini", 402, GEMINI_429, {}, "LLMError", False),
+    "Q7_other_wire": ("responses", 402, GEMINI_402, {}, "LLMError", False),
+    "Q7_gemini_billed": (
+        "gemini",
+        402,
+        {**GEMINI_402, "usageMetadata": {"thoughtsTokenCount": 1}},
+        {},
+        QUOTA,
+        False,
+    ),
+    "Q7_gemini_output": (
+        "gemini",
+        402,
+        {**GEMINI_402, **GEMINI_SEND},
+        {},
+        "LLMError",
+        False,
+    ),
     "Q7_anthropic_402_billing": ("anthropic_messages", 402, ANTHROPIC_402, {}, "LLMError", False),
     "Q7_anthropic_400_low_balance": (
         "anthropic_messages",
@@ -226,12 +261,6 @@ def _write_artifact():
     )
 
 
-@pytest.fixture(autouse=True)
-def _direct_network(monkeypatch):
-    for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-
-
 class _Upstream:
     """Loopback model endpoint answering one fixed status, body and headers."""
 
@@ -246,6 +275,7 @@ class _Upstream:
         )
         self.headers = headers or {}
         self.requests = 0
+        self.next_response: _Upstream | None = None
         self.server: asyncio.Server | None = None
 
     async def handle(self, reader, writer):
@@ -266,6 +296,9 @@ class _Upstream:
                     + self.body
                 )
                 await writer.drain()
+                if self.next_response is not None:
+                    self.status, self.body = self.next_response.status, self.next_response.body
+                    self.next_response = self.next_response.next_response
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
@@ -367,7 +400,9 @@ async def test_refusal_category_per_provider(database, case):
 # --------------------------------------------------------------------------- Q8-Q9
 
 
-@pytest.mark.parametrize("case", ["Q1_openai_429_quota_production", "Q3_openai_429_rate_limit"])
+@pytest.mark.parametrize(
+    "case", ["Q1_openai_429_quota_production", "Q3_openai_429_rate_limit", "Q7_gemini_402"]
+)
 async def test_work_activation_stops_on_quota_and_requeues_rate_limit(database, tmp_path, case):
     protocol, status, body, headers, category, retryable = CASES[case]
     upstream = _Upstream(status, body, headers)
@@ -449,17 +484,26 @@ async def test_work_activation_stops_on_quota_and_requeues_rate_limit(database, 
 
 @pytest.mark.parametrize(
     "case,switches",
-    [("Q1_openai_429_quota_production", True), ("Q7_deepseek_402", False)],
+    [
+        ("Q1_openai_429_quota_production", True),
+        ("Q7_deepseek_402", False),
+        ("Q7_gemini_402", True),
+        ("Q7_gemini_gateway", False),
+        ("Q7_gemini_conflict", False),
+        ("Q7_gemini_billed", False),
+        ("Q7_gemini_output", False),
+        ("Q7_other_wire", False),
+    ],
 )
-async def test_fallback_rule_is_unchanged(database, case, switches):
+async def test_only_confirmed_refusals_reach_fallback(database, case, switches):
     protocol, status, body, headers, category, _retryable = CASES[case]
     head = _Upstream(status, body, headers)
-    fallback = _Upstream(200, CHAT_REPLY)
+    fallback = _Upstream(200, gemini_reply({"text": "ok"}))
     async with head as head_url, fallback as fallback_url:
         executor = _executor(
             database,
             _profile("head", protocol, head_url),
-            _profile("fallback", "chat_completions", fallback_url),
+            _profile("fallback", "gemini", fallback_url),
         )
         try:
             response = await executor.execute(ModelTask.CHAT_AGENT, REQUEST)
@@ -474,6 +518,7 @@ async def test_fallback_rule_is_unchanged(database, case, switches):
         assert rows == [("head", False, category, 1), ("fallback", True, None, 1)]
     else:
         assert type(error).__name__ == category and fallback.requests == 0
+        assert error.diagnostics["not_accepted_request_count"] == 0
         assert rows == [("head", False, category, 1)]
     RESULTS[f"Q10_fallback[{case}]"] = {
         "rows": rows,
@@ -556,3 +601,132 @@ async def test_retry_after_final_hop(database):
     assert first.requests == last.requests == 1
     assert classify_failure(raised.value).diagnostics["retry_after_seconds"] == 31
     assert step.index("15 秒后重试") < step.index("31 秒后重试")
+
+
+# --------------------------------------------------------------------------- Q13-Q15
+
+
+@pytest.mark.parametrize(
+    ("case_id", "confirmed"),
+    [("Q7_gemini_402", True), ("Q7_gemini_gateway", False), ("Q7_gemini_billed", False)],
+)
+async def test_schedule_first_provider_refusal(database, tmp_path, case_id, confirmed):
+    case = await setup_run(database, tmp_path)
+    protocol, status, body, _, category, _ = CASES[case_id]
+    head = _Upstream(status, body)
+    case.clock.advance(2)
+    async with head as url:
+        executor = case.chat.runtime.runner._models = _executor(
+            database, _profile("head", protocol, url)
+        )
+        try:
+            run = await case.dispatch()
+            assert await case.dispatch() == run
+        finally:
+            await executor.close()
+    task, (history,) = await case.service.history(case.row.id, actor=case.actor)
+    async with database.read_session() as reader:
+        (alarm,) = await failing_automations(reader)
+    assert head.requests == run.llm_calls == 1
+    assert not sent(case.env) and run.tool_calls == 0
+    assert task.run_count == 1 and task.next_run_at is None
+    assert run.error_category == category
+    assert run.id == history.id == alarm["run_id"]
+    assert run.status.value == alarm["run_status"] == ("failed" if confirmed else "uncertain")
+    if confirmed:
+        assert (
+            history.result_summary["provider_outcome"]
+            == alarm["provider_outcome"]
+            == "not_accepted"
+        )
+        assert history.delivery["evidence"] == alarm["delivery_evidence"] == "no_send_recorded"
+    else:
+        assert history.delivery["evidence"] != "no_send_recorded"
+        assert "provider_outcome" not in alarm and "delivery_evidence" not in alarm
+    RESULTS[f"Q13_{case_id}"] = {
+        "run": run.status.value,
+        "provider_outcome": alarm.get("provider_outcome"),
+        "watchdog_delivery": alarm.get("delivery_evidence"),
+        "delivery": history.delivery["evidence"],
+        "rows": await _rows(database),
+        "run_count": task.run_count,
+        "gateway_sends": len(sent(case.env)),
+    }
+
+
+async def test_schedule_distinguishes_exhausted_chain_from_later_delivery(database, tmp_path):
+    case = await setup_run(
+        database, tmp_path, trigger={"type": "interval", "seconds": 600}, max_runs=2
+    )
+    head = _Upstream(402, GEMINI_402)
+    backup = _Upstream(402, {"error": {"code": 402, "status": "RESOURCE_EXHAUSTED"}})
+    backup.next_response = _Upstream(200, GEMINI_SEND)
+    backup.next_response.next_response = _Upstream(200, gemini_reply({"text": "done"}))
+    case.clock.advance(601)
+    async with head as first_url, backup as second_url:
+        executor = case.chat.runtime.runner._models = _executor(
+            database,
+            _profile("head", "gemini", first_url),
+            _profile("backup", "gemini", second_url),
+        )
+        try:
+            first = await case.dispatch()
+            assert first.status.value == "failed" and first.error_category == QUOTA
+            assert first.llm_calls == 2 and not sent(case.env)
+            task = await case.repository.get(case.row.id)
+            assert task.run_count == 1 and task.next_run_at > first.scheduled_for
+            assert await case.dispatch() == first
+            next_slot = case.clock.value = task.next_run_at
+            second = await case.dispatch()
+            assert second.id != first.id and second.scheduled_for == task.next_run_at
+            assert second.status.value == "succeeded" and second.llm_calls == 3
+            assert len(sent(case.env)) == 1
+        finally:
+            await executor.close()
+    task, (latest, prior) = await case.service.history(case.row.id, actor=case.actor)
+    assert task.run_count == 2 and task.next_run_at is None
+    assert latest.delivery["confirmed_parts"] == 1
+    assert prior.delivery["evidence"] == "no_send_recorded"
+    rows = await _rows(database)
+    assert rows == [
+        ("head", False, QUOTA, 1),
+        ("backup", False, QUOTA, 1),
+        ("head", False, QUOTA, 1),
+        ("backup", True, None, 1),
+        ("backup", True, None, 1),  # continue the private response on its original profile
+    ]
+    RESULTS["Q14_schedule"] = {
+        "rows": rows,
+        "slots": [first.status.value, second.status.value],
+        "run_count": task.run_count,
+        "gateway_sends": len(sent(case.env)),
+        "delivery": [prior.delivery["evidence"], latest.delivery["evidence"]],
+        "later_on_original_schedule": second.scheduled_for == next_slot,
+    }
+
+
+async def test_later_refusal_cannot_hide_earlier_send(database, tmp_path):
+    case = await setup_run(database, tmp_path)
+    head = _Upstream(
+        200, gemini_reply({"functionCall": {"name": "send", "args": {"text": "progress"}}})
+    )
+    head.next_response = _Upstream(402, GEMINI_402)
+    case.clock.advance(2)
+    async with head as url:
+        executor = case.chat.runtime.runner._models = _executor(
+            database, _profile("head", "gemini", url)
+        )
+        try:
+            run = await case.dispatch()
+        finally:
+            await executor.close()
+    _, (history,) = await case.service.history(case.row.id, actor=case.actor)
+    assert run.status.value == "uncertain" and run.llm_calls == head.requests == 2
+    assert len(sent(case.env)) == history.delivery["confirmed_parts"] == 1
+    assert "provider_outcome" not in run.result_summary
+    RESULTS["Q15_after_send"] = {
+        "run": run.status.value,
+        "confirmed_parts": history.delivery["confirmed_parts"],
+        "rows": await _rows(database),
+        "gateway_sends": len(sent(case.env)),
+    }

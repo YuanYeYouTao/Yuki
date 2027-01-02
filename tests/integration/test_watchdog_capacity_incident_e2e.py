@@ -338,6 +338,8 @@ class Scene:
             concurrency=self.chat._concurrency,
             runtime_config=self.config,
             generate=self.chat.generate_origin_turn,
+            social=self.env.service,
+            chat_head=lambda: "current",
             clock=self.clock,
         )
 

@@ -41,6 +41,7 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.delegation import watch_records
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id
+from yuki.llm.base import LLMError
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
 from yuki.runtime.protocol_store import failed_holders, usage_bytes
 from yuki.runtime.subagent_schema import children
@@ -54,6 +55,7 @@ from yuki.runtime.worker_progress import with_latest_effect
 from yuki.services.proactive_turns import (
     MAX_ATTEMPTS,
     OWN_TASKS_KIND,
+    WATCHDOG_KIND,
     ProactivePrivateTurns,
     ProactiveSource,
 )
@@ -67,7 +69,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SOURCE_KIND = "watchdog"
 #: The same failure, told to the person who started the Work, is their own row.
 _OWN = "own_"
 #: Works suspended for these reasons are one storage occurrence, not one per Work.
@@ -149,7 +150,7 @@ class Watchdog:
         self._check_errors: dict[str, str] = {}
         self.writes = 0
         turns.register(
-            SOURCE_KIND,
+            WATCHDOG_KIND,
             ProactiveSource(content=CONTENT, material=self._material, on_claim=self._on_claim),
         )
         turns.register(
@@ -229,6 +230,14 @@ class Watchdog:
                     )
                 )
             }
+            turns = proactive_turns.c
+            # Only terminal failures need recovery. Older 402 turns carry
+            # LLMError in reason and no typed model_failure field.
+            model_failure = or_(
+                turns.reason == LLMError.__name__,
+                func.json_extract(turns.result_json, "$.model_failure") == 1,
+            )
+            blocked = and_(turns.state == "failed", turns.attempts >= MAX_ATTEMPTS, model_failure)
             rows = [
                 dict(row)
                 for row in (
@@ -237,14 +246,21 @@ class Watchdog:
                             watchdog_issues.c.person_id,
                             watchdog_issues.c.issue_key,
                             watchdog_issues.c.turn_id,
-                            proactive_turns.c.state,
-                            proactive_turns.c.attempts,
+                            turns.state,
+                            turns.attempts,
+                            case((blocked, turns.updated)).label("blocked_at"),
                         ).outerjoin(
                             proactive_turns, proactive_turns.c.id == watchdog_issues.c.turn_id
                         )
                     )
                 ).mappings()
             ]
+            since = min(
+                (r["blocked_at"] for r in rows if r["blocked_at"] is not None), default=None
+            )
+            recovered = (
+                await self.turns.main_success_after(reader, since) if since is not None else None
+            )
             open_turns = {
                 (row["person_id"], row["source_kind"]): dict(row)
                 for row in (
@@ -255,7 +271,7 @@ class Watchdog:
                             proactive_turns.c.source_kind,
                             proactive_turns.c.state,
                         ).where(
-                            proactive_turns.c.source_kind.in_((SOURCE_KIND, OWN_TASKS_KIND)),
+                            proactive_turns.c.source_kind.in_((WATCHDOG_KIND, OWN_TASKS_KIND)),
                             or_(
                                 proactive_turns.c.state.in_(("pending", "running")),
                                 and_(
@@ -267,7 +283,9 @@ class Watchdog:
                     )
                 ).mappings()
             }
-        plan = self._plan(now, pace.no_progress_seconds, observation, people, rows, open_turns)
+        plan = self._plan(
+            now, pace.no_progress_seconds, observation, people, rows, open_turns, recovered
+        )
         if plan.changed:
             async with self.database.immediate_session() as writer:
                 await self._apply(writer, plan, now)
@@ -321,11 +339,12 @@ class Watchdog:
         people: Mapping[str, bool],
         rows: Sequence[Mapping[str, Any]],
         open_turns: Mapping[tuple[str, str], Mapping[str, Any]],
+        recovered: float | None,
     ) -> _Plan:
         plan = _Plan()
         existing = {(row["person_id"], row["issue_key"]): row for row in rows}
         audience = {
-            (person_id, SOURCE_KIND): observation.present
+            (person_id, WATCHDOG_KIND): observation.present
             for person_id, is_superuser in people.items()
             if is_superuser
         }
@@ -340,8 +359,8 @@ class Watchdog:
                     name: observation.present[key][name] for name in ("work_id", "revision")
                 }
         for person_id, key in existing:
-            kind = OWN_TASKS_KIND if key.startswith(_OWN) else SOURCE_KIND
-            if kind == SOURCE_KIND and not people.get(person_id):
+            kind = OWN_TASKS_KIND if key.startswith(_OWN) else WATCHDOG_KIND
+            if kind == WATCHDOG_KIND and not people.get(person_id):
                 plan.deletes.append((person_id, key))
             elif key in audience.get((person_id, kind), ()):
                 self._absent_since.pop((person_id, key), None)
@@ -365,8 +384,12 @@ class Watchdog:
                     untold.append(key)
                     fresh = True
                 elif row["state"] == "failed" and row["attempts"] >= MAX_ATTEMPTS:
-                    # Told nothing after its retry: it joins the next new batch.
+                    # A working Main can now report an outage-blocked issue
+                    # without waiting for an unrelated new issue.
                     untold.append(key)
+                    since = row["blocked_at"]
+                    if since is not None and recovered is not None and recovered > since:
+                        fresh = True
             if not fresh:
                 continue
             turn = open_turns.get((person_id, kind))

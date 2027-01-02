@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
-from sqlalchemy import and_, case, false, func, or_, select
+from sqlalchemy import and_, case, false, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -32,7 +32,7 @@ from yuki.persistence.repository_helpers import _event_record
 from yuki.persistence.repository_records import EventRecord
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_repository import WorkConflict
-from yuki.runtime.work_schema_v1 import inputs
+from yuki.runtime.work_schema_v1 import inputs, prompt_cancellations
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +156,65 @@ class PreparedOrdinaryAdmission:
 class OrdinaryAdmissionRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
+
+    async def interrupted_private(
+        self, reader: AsyncSession, conversation: str, generation: int, actor: str, trigger: int
+    ) -> dict[int, str]:
+        """Only original admissions still readable by this speaker, in event order."""
+        a = OrdinaryTurnAdmissionModel
+        pending = dict(
+            (
+                await reader.execute(
+                    select(a.event_id, a.decision_failure)
+                    .where(
+                        a.conversation_id == conversation,
+                        a.generation == generation,
+                        a.event_id < trigger,
+                        a.actor_person_id == actor,
+                        a.decision_failure.is_not(None),
+                        ~select(prompt_cancellations.c.event_id)
+                        .where(prompt_cancellations.c.event_id == a.event_id)
+                        .exists(),
+                    )
+                    .order_by(a.event_id)
+                )
+            )
+            .tuples()
+            .all()
+        )
+        current = await self.current_admissions(
+            conversation, generation, tuple(pending), session=reader
+        )
+        allowed = {row.event_id for row in current}
+        return {i: reason for i, reason in pending.items() if i in allowed and reason is not None}
+
+    async def interrupt_private(self, event_id: int, failure: str) -> None:
+        """An admission already happened. Never create a second turn for the same event."""
+        a, c = OrdinaryTurnAdmissionModel, CanonicalConversationModel
+        async with self.database.immediate_session() as writer:
+            notify_only(writer, self.database.commit_hints.internal_commit)
+            await writer.execute(
+                update(a)
+                .where(
+                    a.event_id == event_id,
+                    a.route == "ordinary",
+                    select(c.id)
+                    .where(
+                        c.id == a.conversation_id, c.generation == a.generation, c.kind == "private"
+                    )
+                    .exists(),
+                )
+                .values(decision_failure=failure)
+            )
+
+    async def observed_private(self, events: set[int]) -> None:
+        """A successful first decision saw these exact admissions, including a silent turn."""
+        a = OrdinaryTurnAdmissionModel
+        async with self.database.immediate_session() as writer:
+            notify_only(writer, self.database.commit_hints.internal_commit)
+            await writer.execute(
+                update(a).where(a.event_id.in_(events)).values(decision_failure=None)
+            )
 
     async def get(
         self, event_id: int, *, conversation_id: str | None = None, generation: int | None = None

@@ -1245,6 +1245,12 @@ async def failing_automations(reader: AsyncSession) -> list[dict[str, Any]]:
                     AutomationRunModel.status,
                     AutomationRunModel.error_category,
                     AutomationRunModel.scheduled_for,
+                    func.json_extract(
+                        AutomationRunModel.result_summary_json, "$.provider_outcome"
+                    ).label("provider_outcome"),
+                    func.json_extract(
+                        AutomationRunModel.result_summary_json, "$.delivery_evidence"
+                    ).label("delivery_evidence"),
                 )
                 .where(AutomationRunModel.automation_id == automation_id)
                 .order_by(AutomationRunModel.created_at.desc(), AutomationRunModel.id.desc())
@@ -1260,6 +1266,14 @@ async def failing_automations(reader: AsyncSession) -> list[dict[str, Any]]:
                     "run_id": run.id if run is not None else None,
                     "run_status": run.status if run is not None else None,
                     "error_category": run.error_category if run is not None else None,
+                    **(
+                        {
+                            "provider_outcome": run.provider_outcome,
+                            "delivery_evidence": run.delivery_evidence,
+                        }
+                        if run is not None and run.provider_outcome is not None
+                        else {}
+                    ),
                     "scheduled_for": stored_utc(run.scheduled_for).isoformat()
                     if run is not None and run.scheduled_for is not None
                     else None,
